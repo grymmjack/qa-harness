@@ -65,6 +65,8 @@ QA_CFG="$DRAW_ROOT/QA/DRAW.qa.cfg"
 # SELECTION_BAR=FALSE: the Tool Options bar (DRAW's tool-options branch: a dock row for
 # most tools) stays off, so no test's geometry moves when it shows; the bar's own tests
 # turn it on with "# QA-OPTIONS: SELECTION_BAR=TRUE" (2026-11-19)
+# NEW_IMAGE_ON_STARTUP=0: DRAW 2026-12-07+ opens File > New's NEW IMAGE dialog when it
+# starts with no file - every test starts on the bare canvas; the dialog's tests open it
 _qa_cfg_overrides() {
     cat <<'OVERRIDES'
 UI_SCALE=0
@@ -94,6 +96,7 @@ DRAWER_MINI_PALETTE=1
 SELECTION_BAR=FALSE
 WORKSPACE=default
 WORKSPACE_HOME=default
+NEW_IMAGE_ON_STARTUP=0
 OVERRIDES
     # [Windows] the OS enforces DRAW's window minimum on every resize (Xvfb has
     # no window manager, so Linux never does): its chrome needs 516 rows, and a
@@ -134,14 +137,14 @@ _qa_user_overrides() {
     # what the coordinate model needs explicit (0 = auto breaks it), plus quiet
     # and full-rate input; everything else stays the user's
     if [[ "$QA_USER_SCREEN" =~ ^([0-9]+)x([0-9]+)@([0-9]+)$ ]]; then
-        _qa_cfg_overrides | grep -E '^(UI_SCALE|SOUNDS_ENABLED|MUSIC_ENABLED|WORKSPACE_SAVE_PROMPT|FPS_IDLE)='
+        _qa_cfg_overrides | grep -E '^(UI_SCALE|SOUNDS_ENABLED|MUSIC_ENABLED|WORKSPACE_SAVE_PROMPT|FPS_IDLE|NEW_IMAGE_ON_STARTUP)='
         echo "SCREEN_WIDTH=${BASH_REMATCH[1]}"
         echo "SCREEN_HEIGHT=${BASH_REMATCH[2]}"
         echo "DISPLAY_SCALE=${BASH_REMATCH[3]}"
         echo "TOOLBAR_SCALE=${BASH_REMATCH[3]}"
         return 0
     fi
-    _qa_cfg_overrides | grep -E '^(UI_SCALE|DISPLAY_SCALE|TOOLBAR_SCALE|SCREEN_WIDTH|SCREEN_HEIGHT|SOUNDS_ENABLED|MUSIC_ENABLED|WORKSPACE_SAVE_PROMPT|FPS_IDLE)='
+    _qa_cfg_overrides | grep -E '^(UI_SCALE|DISPLAY_SCALE|TOOLBAR_SCALE|SCREEN_WIDTH|SCREEN_HEIGHT|SOUNDS_ENABLED|MUSIC_ENABLED|WORKSPACE_SAVE_PROMPT|FPS_IDLE|NEW_IMAGE_ON_STARTUP)='
 }
 
 # Build DRAW.qa.cfg from DRAW.cfg.default with the overrides above applied.
