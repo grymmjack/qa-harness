@@ -45,6 +45,7 @@ static class QaIo {
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref POINT p);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
@@ -185,6 +186,10 @@ static class QaIo {
     }
     static void Activate(IntPtr h) {
         if (IsIconic(h)) ShowWindow(h, 9);
+        // Already in front: nothing to do. The harness activates before EVERY input,
+        // and the Alt tap below reached the app each time - DRAW's Rebind Key box
+        // caught it in place of the F9 a test had just pressed (2026-12-09).
+        if (GetForegroundWindow() == h) return;
         // the foreground lock lets a process take the foreground after it sent input
         SendVk(0xA4, false, true); SendVk(0xA4, false, false);
         SetForegroundWindow(h);
