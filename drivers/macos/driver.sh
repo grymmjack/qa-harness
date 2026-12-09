@@ -49,6 +49,7 @@ driver_input_key_hold() { # down|up keyname
         up)   "$QA_IO" keyup "$2" ;;
     esac
 }
+driver_input_release_mods() { "$QA_IO" seq keyup shift keyup ctrl keyup alt keyup cmd >/dev/null 2>&1; "$QA_IO" reset >/dev/null 2>&1; return 0; }   # (runner, before each test)
 driver_input_move_rel() { "$QA_IO" moverel "$1" "$2"; }
 driver_input_seq()      { "$QA_IO" seq "$@"; }
 

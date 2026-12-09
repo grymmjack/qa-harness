@@ -222,6 +222,11 @@ run_test_file() {
     if [[ $DUMP_SNAPS -eq 1 ]]; then mkdir -p "$SNAP_DUMP_DIR"; rm -f "$SNAP_DUMP_DIR/${name}-"*.png 2>/dev/null; fi
     log ""
     log "${CYAN}━━━ $name ━━━${RESET}"
+    # A modifier a test left down at the OS level (a lost key-up) turns every later
+    # test's keys and clicks into Alt / Ctrl ones: on the Mac an Option stuck from
+    # apron-multilayer-ops failed ~60 tests in a row (2026-12-09). Drivers that share
+    # one real desktop across tests let them all go here.
+    command -v driver_input_release_mods >/dev/null 2>&1 && driver_input_release_mods
 
     # Check passed-test cache (skip unless --rerun-passed)
     if [[ $RERUN_PASSED -eq 0 ]] && grep -qxF "$name" "$PASSED_CACHE" 2>/dev/null; then
