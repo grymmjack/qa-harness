@@ -233,7 +233,7 @@ static class QaIo {
                 case "moverel": { POINT p; GetCursorPos(out p); MoveTo(p.X + int.Parse(a[1]), p.Y + int.Parse(a[2])); return 0; }
                 case "down": Button(int.Parse(a[1]), true); return 0;
                 case "up": Button(int.Parse(a[1]), false); return 0;
-                case "click": Button(int.Parse(a[1]), true); Ms(30); Button(int.Parse(a[1]), false); return 0;
+                case "click": Button(int.Parse(a[1]), true); Ms(120); Button(int.Parse(a[1]), false); return 0;  // held across a frame: with a slow frame (a 120 ms probe loop) one drain took a 30 ms press + release together and the click was lost
                 case "keydown": return KeyUpDown(a[1], true);
                 case "keyup": return KeyUpDown(a[1], false);
                 case "key": return KeyCombo(a[1]);
