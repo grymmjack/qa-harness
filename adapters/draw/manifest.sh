@@ -67,6 +67,8 @@ QA_CFG="$DRAW_ROOT/QA/DRAW.qa.cfg"
 # turn it on with "# QA-OPTIONS: SELECTION_BAR=TRUE" (2026-11-19)
 # NEW_IMAGE_ON_STARTUP=0: DRAW 2026-12-07+ opens File > New's NEW IMAGE dialog when it
 # starts with no file - every test starts on the bare canvas; the dialog's tests open it
+# SCALE_RATIO_NEW_IMAGE=1: DRAW 3.0.0 draws NEW IMAGE at half the UI scale by default
+# (0.5); the suite reads its controls at the UI scale, so pin the ratio to 1
 _qa_cfg_overrides() {
     cat <<'OVERRIDES'
 UI_SCALE=0
@@ -97,6 +99,7 @@ SELECTION_BAR=FALSE
 WORKSPACE=default
 WORKSPACE_HOME=default
 NEW_IMAGE_ON_STARTUP=0
+SCALE_RATIO_NEW_IMAGE=1
 OVERRIDES
     # [Windows] the OS enforces DRAW's window minimum on every resize (Xvfb has
     # no window manager, so Linux never does): its chrome needs 516 rows, and a
