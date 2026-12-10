@@ -178,6 +178,7 @@ driver_window_bounds() {  # H → "X Y W H" (frame geometry as the WM reports it
     echo "${X:-0} ${Y:-0} ${WIDTH:-0} ${HEIGHT:-0}"
 }
 driver_window_key() { xdotool key --window "$1" "$2" 2>/dev/null; }          # H COMBO → sent to that window
+driver_window_resize() { xdotool windowsize "$1" "$2" "$3" 2>/dev/null; }   # H W H → ask the window for that size (Xvfb: no WM, no frame)
 
 # ── raw input (screen coords) ────────────────────────────────────────────────
 driver_input_move_rel() { xdotool mousemove_relative -- "$1" "$2" 2>/dev/null; }
