@@ -26,6 +26,16 @@
     <keepBorder>no</keepBorder>
     <animateIconify>no</animateIconify>
   </theme>
+  <keyboard>
+    <!-- The window manager takes Meta+Home, as KDE's "park" shortcut does on the
+         real desktop. Unbound here it reached the app: DRAW read it as Home =
+         Flip horizontal, so every offscreen DRAW test began with a flipped,
+         unsaved canvas, and File > New stopped at "unsaved changes"
+         (new-image-dialog, 2026-12-12). Focus = do nothing visible. -->
+    <keybind key="W-Home">
+      <action name="Focus"/>
+    </keybind>
+  </keyboard>
   <applications>
     <!-- Every window: undecorated, never auto-maximized, honor its own size. -->
     <application class="*">
