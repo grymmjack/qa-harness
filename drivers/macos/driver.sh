@@ -11,6 +11,20 @@
 
 QA_IO="${QA_IO:-$HOME/.qa-runner/bin/qa-io}"
 
+# stat - GNU's `stat -c FORMAT` for the tests (they are written on Linux and sourced
+# into this shell). macOS's BSD stat has no -c: map %s (size) and %Y (mtime) onto
+# its -f %z / %m. Anything else goes to /usr/bin/stat unchanged.
+stat() {
+    if [[ "$1" == -c* ]]; then
+        local fmt="${1#-c}"; shift
+        if [[ -z "$fmt" ]]; then fmt="$1"; shift; fi
+        fmt="${fmt//%s/%z}"; fmt="${fmt//%Y/%m}"
+        command stat -f "$fmt" "$@"
+    else
+        command stat "$@"
+    fi
+}
+
 driver_check_deps() {
     local missing=() cmd
     [[ -x "$QA_IO" ]] || missing+=("qa-io ($QA_IO - run drivers/macos/setup.sh)")

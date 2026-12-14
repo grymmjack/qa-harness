@@ -158,7 +158,7 @@ type_text() {
 # Examples: key Return   key ctrl+z   key Escape F1
 # The per-combo SDL2-safe chord handling lives in driver_input_key.
 key() {
-    _qa_pre_input
+    if [[ "$*" == *+* ]]; then _qa_pre_input; else _qa_pre_input_quick; fi
     dbg "key $*"
     local combo
     for combo in "$@"; do

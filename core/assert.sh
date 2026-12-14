@@ -17,7 +17,16 @@
 # Lightweight focus before a capture (no cursor jiggle). Optional adapter hook.
 _qa_focus()     { command -v adapter_focus     >/dev/null 2>&1 && adapter_focus; }
 # Wake the app before dispatched input (may jiggle the cursor). Optional hook.
-_qa_pre_input() { command -v adapter_pre_input >/dev/null 2>&1 && adapter_pre_input; }
+_qa_pre_input() { command -v adapter_pre_input >/dev/null 2>&1 && adapter_pre_input; _QA_PRE_AT=$SECONDS; }
+# _qa_pre_input_quick - the same, unless it ran in the last 2 s. For plain keys
+# sent in a row (40 x `key BackSpace` to clear a field): on macOS / Windows the
+# focus + jiggle is several driver processes per key, so 40 of them took longer
+# than the test's timeout (anim-ansimation-export, 2026-12-14). Whole seconds:
+# macOS's bash 3.2 has no EPOCHREALTIME. Chords (ctrl+z ...) always get the full hook.
+_qa_pre_input_quick() {
+    if [[ -n "${_QA_PRE_AT:-}" ]] && (( SECONDS - _QA_PRE_AT <= 2 )); then return 0; fi
+    _qa_pre_input
+}
 
 # _qa_scale → "SX SY": physical screen px per 1 logical px, derived from the one
 # place logical→screen is decided (the adapter). For DRAW this is DISPLAY_SCALE;
