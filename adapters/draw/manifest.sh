@@ -72,6 +72,9 @@ QA_CFG="$DRAW_ROOT/QA/DRAW.qa.cfg"
 # TEXTMODE_PANEL=FALSE: DRAW 2026-12-12+ shows a TEXTMODE dock panel with a TEXTMODE layer
 # and slims the Text bar to TEXTMODE + KIND; the suite drives the Text bar's TEXTMODE
 # controls, so the panel stays off - its own test turns it on (--option TEXTMODE_PANEL=TRUE)
+# WORKSPACE_TEXTMODE_ON_OPEN=0: DRAW 2026-12-13+ switches to the TEXTMODE workspace when a
+# file opens on a TEXTMODE layer; tests that open text art keep their layout - its own test
+# turns it on (workspace-textmode-open.sh)
 _qa_cfg_overrides() {
     cat <<'OVERRIDES'
 UI_SCALE=0
@@ -104,6 +107,7 @@ WORKSPACE_HOME=default
 NEW_IMAGE_ON_STARTUP=0
 SCALE_RATIO_NEW_IMAGE=1
 TEXTMODE_PANEL=FALSE
+WORKSPACE_TEXTMODE_ON_OPEN=0
 OVERRIDES
     # [Windows] the OS enforces DRAW's window minimum on every resize (Xvfb has
     # no window manager, so Linux never does): its chrome needs 516 rows, and a
