@@ -75,6 +75,9 @@ QA_CFG="$DRAW_ROOT/QA/DRAW.qa.cfg"
 # WORKSPACE_TEXTMODE_ON_OPEN=0: DRAW 2026-12-13+ switches to the TEXTMODE workspace when a
 # file opens on a TEXTMODE layer; tests that open text art keep their layout - its own test
 # turns it on (workspace-textmode-open.sh)
+# SPLASH_ENABLED=0: the splash fades in, holds and fades out (0.4 + 1.0 + 0.4 s) on
+# every launch - ~2 s x ~1000 launches a suite; no test reads it (Rick 2026-12-14).
+# A test that wants it: "# QA-OPTIONS: SPLASH_ENABLED=1"
 _qa_cfg_overrides() {
     cat <<'OVERRIDES'
 UI_SCALE=0
@@ -108,6 +111,7 @@ NEW_IMAGE_ON_STARTUP=0
 SCALE_RATIO_NEW_IMAGE=1
 TEXTMODE_PANEL=FALSE
 WORKSPACE_TEXTMODE_ON_OPEN=0
+SPLASH_ENABLED=0
 OVERRIDES
     # [Windows] the OS enforces DRAW's window minimum on every resize (Xvfb has
     # no window manager, so Linux never does): its chrome needs 516 rows, and a
@@ -148,14 +152,14 @@ _qa_user_overrides() {
     # what the coordinate model needs explicit (0 = auto breaks it), plus quiet
     # and full-rate input; everything else stays the user's
     if [[ "$QA_USER_SCREEN" =~ ^([0-9]+)x([0-9]+)@([0-9]+)$ ]]; then
-        _qa_cfg_overrides | grep -E '^(UI_SCALE|SOUNDS_ENABLED|MUSIC_ENABLED|WORKSPACE_SAVE_PROMPT|FPS_IDLE|NEW_IMAGE_ON_STARTUP)='
+        _qa_cfg_overrides | grep -E '^(UI_SCALE|SOUNDS_ENABLED|MUSIC_ENABLED|WORKSPACE_SAVE_PROMPT|FPS_IDLE|NEW_IMAGE_ON_STARTUP|SPLASH_ENABLED)='
         echo "SCREEN_WIDTH=${BASH_REMATCH[1]}"
         echo "SCREEN_HEIGHT=${BASH_REMATCH[2]}"
         echo "DISPLAY_SCALE=${BASH_REMATCH[3]}"
         echo "TOOLBAR_SCALE=${BASH_REMATCH[3]}"
         return 0
     fi
-    _qa_cfg_overrides | grep -E '^(UI_SCALE|DISPLAY_SCALE|TOOLBAR_SCALE|SCREEN_WIDTH|SCREEN_HEIGHT|SOUNDS_ENABLED|MUSIC_ENABLED|WORKSPACE_SAVE_PROMPT|FPS_IDLE|NEW_IMAGE_ON_STARTUP)='
+    _qa_cfg_overrides | grep -E '^(UI_SCALE|DISPLAY_SCALE|TOOLBAR_SCALE|SCREEN_WIDTH|SCREEN_HEIGHT|SOUNDS_ENABLED|MUSIC_ENABLED|WORKSPACE_SAVE_PROMPT|FPS_IDLE|NEW_IMAGE_ON_STARTUP|SPLASH_ENABLED)='
 }
 
 # Build DRAW.qa.cfg from DRAW.cfg.default with the overrides above applied.
