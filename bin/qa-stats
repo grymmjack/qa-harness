@@ -1,0 +1,442 @@
+#!/usr/bin/env python3
+"""qa-stats - a local SQLite ledger of every qa-harness run, so a run's failures can be
+judged against earlier runs ON THE SAME OS, and trends read over time.
+
+The database: ${QA_STATS_DB:-${XDG_DATA_HOME:-~/.local/share}/qa-harness/qa-stats.db}.
+Plain Python 3 (sqlite3 is in the standard library) - nothing to install.
+
+  qa-stats ingest [DIR...] [--host H --os OS --label L]
+        read every run-*.tsv in DIR (default: every results dir this machine has
+        recorded in ~/.cache/qa-harness/results-dirs). Re-reading a run updates it
+        (a live run grows). The runner calls this itself at the end of each run.
+        --host / --os name runs copied here from another machine (a farm host).
+  qa-stats [runs] [-n N] [--host H] [--app A]   the latest runs, newest first
+  qa-stats run ID          one run's failing tests, each with its verdict
+  qa-stats new [--host H]  the NEW failures of each host's latest run
+  qa-stats test NAME       one test's history, per OS
+  qa-stats flaky [--os OS] [--min N]   tests by failure rate, per OS
+  qa-stats trend [--host H] [-n N]     tests failing per run, as a bar per run
+
+Verdicts (judged against the last 6 runs of that test on the same OS, before this run):
+  NEW = passed every time · flaky = mixed · failed before = failed every time ·
+  first run = no earlier run on this OS · known = listed in the run's known-failures file.
+
+Runs are told apart by their results dir + run-<stamp>.tsv. A run's machine, app,
+branch and commit come from its run-<stamp>.json (written by the runner since
+2026-12-15); older runs fall back to the dir's status.json, then to this machine.
+"""
+import argparse, json, os, platform, re, socket, sqlite3, subprocess, sys, time
+from pathlib import Path
+
+DB = Path(os.environ.get("QA_STATS_DB") or
+          Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "qa-harness/qa-stats.db")
+REGISTRY = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "qa-harness/results-dirs"
+HISTORY = 6
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY,
+    key TEXT UNIQUE,              -- host + ':' + absolute tsv path (where it was read)
+    host TEXT, os TEXT, app TEXT, app_root TEXT, branch TEXT, sha TEXT, label TEXT,
+    started INTEGER, updated INTEGER, phase TEXT, reason TEXT,
+    planned INTEGER,              -- tests the run meant to do (run-plan.txt / status.json)
+    tests INTEGER, passed INTEGER, failed INTEGER, skipped INTEGER,   -- tests
+    checks_passed INTEGER, checks_failed INTEGER,                    -- assertions
+    secs INTEGER, known_file TEXT
+);
+CREATE TABLE IF NOT EXISTS results (
+    run_id INTEGER, seq INTEGER, test TEXT, result TEXT, secs INTEGER, note TEXT, verdict TEXT,
+    PRIMARY KEY (run_id, test)
+);
+CREATE INDEX IF NOT EXISTS results_test ON results (test);
+"""
+
+RED, GRN, YEL, CYN, MAG, DIM, BLD, RST = ("\033[31m", "\033[32m", "\033[33m", "\033[36m",
+                                          "\033[35m", "\033[2m", "\033[1m", "\033[0m")
+if not sys.stdout.isatty() or os.environ.get("NO_COLOR"):
+    RED = GRN = YEL = CYN = MAG = DIM = BLD = RST = ""
+
+
+def this_os() -> str:
+    s = platform.system()
+    if s == "Darwin":
+        return "macOS"
+    if s.startswith(("MINGW", "MSYS", "CYGWIN")) or s == "Windows":
+        return "Windows"
+    return s
+
+
+def connect() -> sqlite3.Connection:
+    DB.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(DB)
+    db.row_factory = sqlite3.Row
+    db.executescript(SCHEMA)
+    return db
+
+
+def read_json(p: Path) -> dict:
+    try:
+        return json.loads(p.read_text(errors="replace"))
+    except (OSError, ValueError):
+        return {}
+
+
+def stamp_epoch(name: str) -> int:
+    m = re.search(r"run-(\d{8})-(\d{6})", name)
+    if not m:
+        return 0
+    return int(time.mktime(time.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S")))
+
+
+def known_failures(path: str, os_name: str) -> set:
+    """Names in a known-failures file ("name  [OS] reason"; an OS tag limits the line)."""
+    out = set()
+    try:
+        lines = Path(path).read_text(errors="replace").splitlines() if path else []
+    except OSError:
+        return out
+    for ln in lines:
+        ln = ln.strip()
+        if not ln or ln.startswith("#"):
+            continue
+        name, _, why = ln.partition(" ")
+        why = why.strip()
+        if why.startswith("["):
+            tag = why[1:].partition("]")[0].strip().lower()
+            if tag != os_name.split()[0].lower():
+                continue
+        out.add(name.strip())
+    return out
+
+
+def checks_from_log(log: Path) -> tuple:
+    """(checks passed, checks failed, phase) from the last PROGRESS line of a run log."""
+    try:
+        txt = log.read_text(errors="replace")
+    except OSError:
+        return (None, None, None)
+    found = re.findall(r"PROGRESS \S+ test=\S* passed=(\d+) failed=(\d+) .*?phase=(\w+)", txt)
+    if not found:
+        return (None, None, None)
+    p, f, ph = found[-1]
+    ab = re.search(r"RUN ABORTED", txt)
+    return (int(p), int(f), "aborted" if ab else ph)
+
+
+def git_info(root: str) -> tuple:
+    if not root or not Path(root).is_dir():
+        return ("", "")
+    try:
+        b = subprocess.run(["git", "-C", root, "rev-parse", "--abbrev-ref", "HEAD"],
+                           capture_output=True, text=True, timeout=5).stdout.strip()
+        s = subprocess.run(["git", "-C", root, "rev-parse", "--short=8", "HEAD"],
+                           capture_output=True, text=True, timeout=5).stdout.strip()
+        return (b, s)
+    except (OSError, subprocess.SubprocessError):
+        return ("", "")
+
+
+def verdict(db, test: str, os_name: str, started: int, run_id: int, known: set) -> str:
+    if test in known:
+        return "known"
+    past = [r["result"] for r in db.execute(
+        """SELECT r.result FROM results r JOIN runs u ON u.id = r.run_id
+           WHERE r.test = ? AND u.os = ? AND u.started < ? AND u.id != ?
+             AND r.result IN ('pass', 'fail')
+           ORDER BY u.started DESC LIMIT ?""", (test, os_name, started, run_id, HISTORY))]
+    if not past:
+        return "first run"
+    f = past.count("fail")
+    if f == 0:
+        return "NEW"
+    if f == len(past):
+        return "failed before"
+    return "flaky"
+
+
+TOUCHED: list = []
+
+
+def rejudge(db) -> None:
+    """Verdicts for every failure from the earliest run just read onward, oldest run
+    first - a run read late (another machine's) changes the history of those after it."""
+    if not TOUCHED:
+        return
+    known_cache: dict = {}
+    for r in db.execute("SELECT id, os, started, known_file FROM runs WHERE started >= ? ORDER BY started",
+                        (min(TOUCHED),)).fetchall():
+        kk = (r["known_file"], r["os"])
+        if kk not in known_cache:
+            known_cache[kk] = known_failures(r["known_file"], r["os"])
+        for f in db.execute("SELECT test FROM results WHERE run_id = ? AND result = 'fail'", (r["id"],)).fetchall():
+            db.execute("UPDATE results SET verdict = ? WHERE run_id = ? AND test = ?",
+                       (verdict(db, f["test"], r["os"], r["started"], r["id"], known_cache[kk]), r["id"], f["test"]))
+    db.commit()
+    TOUCHED.clear()
+
+
+def ingest_dir(db, d: Path, host: str = "", os_name: str = "", label: str = "", quiet=False) -> int:
+    tsvs = sorted(d.glob("run-*.tsv"))
+    if not tsvs:
+        return 0
+    status = read_json(d / "status.json")
+    latest = tsvs[-1]
+    n = 0
+    for tsv in tsvs:
+        meta = read_json(tsv.with_suffix(".json"))
+        own = bool(meta)
+        if not meta and tsv == latest:
+            meta = status
+        h = host or meta.get("host") or socket.gethostname()
+        o = os_name or meta.get("os") or this_os()
+        key = f"{h}:{tsv.resolve()}"
+        try:
+            mt = int(tsv.stat().st_mtime)
+        except OSError:
+            continue
+        old = db.execute("SELECT id, updated, phase FROM runs WHERE key = ?", (key,)).fetchone()
+        if old and old["updated"] == mt and old["phase"] in ("done", "aborted", "stopped"):
+            continue
+        rows = []
+        for i, ln in enumerate(tsv.read_text(errors="replace").splitlines()):
+            parts = ln.split("\t")
+            if len(parts) < 2 or not parts[0]:
+                continue
+            secs = int(parts[2]) if len(parts) > 2 and parts[2].strip().isdigit() else 0
+            rows.append((i, parts[0], parts[1], secs, parts[3] if len(parts) > 3 else ""))
+        cp, cf, ph = checks_from_log(tsv.with_suffix(".log"))
+        phase = meta.get("phase") or ph or "?"
+        if phase in ("running", "starting") and time.time() - mt > 3 * 3600:
+            phase = "stopped"          # no word for 3 h: it is not running any more
+        if tsv != latest and phase in ("running", "starting"):
+            phase = "stopped"          # a newer run started in the same dir
+        planned = meta.get("total") or 0
+        plan = d / "run-plan.txt"
+        if tsv == latest and plan.exists():
+            planned = len([x for x in plan.read_text(errors="replace").splitlines() if x.strip()]) or planned
+        app_root = meta.get("app_root", "")
+        branch, sha = meta.get("branch", ""), meta.get("sha", "")
+        if not sha and not host and tsv == latest and phase in ("running", "starting"):
+            branch, sha = git_info(app_root)   # a live run without its own record: the checkout now
+        res = [r[2] for r in rows]
+        started = stamp_epoch(tsv.name) or mt
+        vals = dict(key=key, host=h, os=o, app=meta.get("app", ""), app_root=app_root,
+                    branch=branch, sha=sha, label=label or meta.get("label", ""),
+                    started=started, updated=mt, phase=phase, reason=meta.get("reason", ""),
+                    planned=planned, tests=len(rows), passed=res.count("pass"),
+                    failed=res.count("fail"), skipped=res.count("skip"),
+                    # the run's own record first: the log's last PROGRESS line can lag it
+                    checks_passed=meta.get("passed") if own else cp if cp is not None else meta.get("passed"),
+                    checks_failed=meta.get("failed") if own else cf if cf is not None else meta.get("failed"),
+                    secs=mt - started, known_file=meta.get("known_failures", ""))
+        if old:
+            rid = old["id"]
+            db.execute("UPDATE runs SET " + ", ".join(f"{k} = ?" for k in vals) + " WHERE id = ?",
+                       (*vals.values(), rid))
+            db.execute("DELETE FROM results WHERE run_id = ?", (rid,))
+        else:
+            rid = db.execute("INSERT INTO runs (" + ", ".join(vals) + ") VALUES (" +
+                             ", ".join("?" * len(vals)) + ")", tuple(vals.values())).lastrowid
+        for seq, name, result, secs, note in rows:
+            db.execute("INSERT OR REPLACE INTO results VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       (rid, seq, name, result, secs, note[:500], ""))
+        TOUCHED.append(started)
+        n += 1
+    db.commit()
+    if n and not quiet:
+        print(f"{d}: {n} run(s) read")
+    return n
+
+
+def cmd_ingest(a):
+    db = connect()
+    dirs = [Path(x) for x in a.dirs]
+    if not dirs:
+        try:
+            dirs = [Path(x) for x in REGISTRY.read_text().splitlines() if x.strip()]
+        except OSError:
+            dirs = []
+    total = 0
+    # oldest dir first, so verdicts are judged against what came before
+    dirs = [x for x in dirs if x.is_dir()]
+    dirs.sort(key=lambda x: min((t.name for t in x.glob("run-*.tsv")), default="z"))
+    for d in dirs:
+        total += ingest_dir(db, d, a.host, a.os, a.label, a.quiet)
+    rejudge(db)
+    if not a.quiet:
+        print(f"{total} run(s) read into {DB}")
+
+
+def when(e) -> str:
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(e)) if e else "?"
+
+
+def dur(s) -> str:
+    s = int(s or 0)
+    return f"{s // 3600}:{s % 3600 // 60:02d}h" if s >= 3600 else f"{s // 60}m"
+
+
+def bsha(r) -> str:
+    return f"{r['branch']}@{r['sha']}" if r["sha"] else (r["branch"] or r["label"] or "")
+
+
+def new_count(db, rid) -> int:
+    return db.execute("SELECT COUNT(*) FROM results WHERE run_id = ? AND verdict = 'NEW'", (rid,)).fetchone()[0]
+
+
+def cmd_runs(a):
+    db = connect()
+    q, args = "SELECT * FROM runs WHERE tests > 0", []
+    if a.host:
+        q += " AND host = ?"; args.append(a.host)
+    if a.app:
+        q += " AND app = ?"; args.append(a.app)
+    if not a.all:
+        q += " AND tests >= ?"; args.append(a.min_tests)
+    q += " ORDER BY started DESC LIMIT ?"; args.append(a.n)
+    rows = db.execute(q, args).fetchall()
+    if not rows:
+        print(f"no runs yet - `qa-stats ingest` reads them ({DB})"); return
+    print(f"{BLD}{'ID':>5}  {'STARTED':16}  {'HOST':10} {'OS':8} {'BRANCH@SHA':28} {'TESTS':>9}  "
+          f"{'FAIL':>4} {'NEW':>4}  {'CHECKS ✓/✗':>13}  {'TIME':>6}  STATE{RST}")
+    for r in rows:
+        nn = new_count(db, r["id"])
+        done = f"{r['tests']}/{r['planned']}" if r["planned"] and r["planned"] != r["tests"] else str(r["tests"])
+        bs = bsha(r)[:28]
+        ch = f"{r['checks_passed'] or 0}/{r['checks_failed'] or 0}" if r["checks_passed"] is not None else ""
+        ph = r["phase"]
+        phc = GRN if ph == "done" else YEL if ph in ("running", "starting") else RED
+        print(f"{r['id']:>5}  {when(r['started']):16}  {r['host'][:10]:10} {r['os'][:8]:8} {bs:28} {done:>9}  "
+              f"{(RED if r['failed'] else DIM)}{r['failed']:>4}{RST} {(RED + BLD if nn else DIM)}{nn:>4}{RST}  "
+              f"{ch:>13}  {dur(r['secs']):>6}  {phc}{ph}{RST}{(' - ' + r['reason']) if r['reason'] else ''}")
+    if not a.all:
+        print(f"{DIM}(runs of {a.min_tests}+ tests; --all for every run){RST}")
+
+
+VCOL = {"NEW": RED + BLD, "flaky": YEL, "failed before": MAG, "first run": CYN, "known": DIM}
+
+
+def cmd_run(a):
+    db = connect()
+    r = db.execute("SELECT * FROM runs WHERE id = ?", (a.id,)).fetchone()
+    if not r:
+        print(f"no run {a.id}"); return
+    print(f"{BLD}run {r['id']}{RST}  {when(r['started'])}  {r['host']} ({r['os']})  {r['app']}  "
+          f"{bsha(r)}  {r['phase']}  {r['tests']}/{r['planned'] or r['tests']} tests  "
+          f"✓{r['passed']} ✗{r['failed']} ~{r['skipped']}")
+    order = ["NEW", "failed before", "flaky", "first run", "known"]
+    fails = db.execute("SELECT * FROM results WHERE run_id = ? AND result = 'fail' ORDER BY seq", (a.id,)).fetchall()
+    for v in order:
+        group = [f for f in fails if f["verdict"] == v]
+        if not group:
+            continue
+        print(f"\n{VCOL[v]}{v.upper()} ({len(group)}){RST}")
+        for f in group:
+            print(f"  {f['test']:34} {DIM}{f['note'][:110]}{RST}")
+
+
+def cmd_new(a):
+    db = connect()
+    q = "SELECT * FROM runs WHERE tests >= ?"
+    args = [a.min_tests]
+    if a.host:
+        q += " AND host = ?"; args.append(a.host)
+    q += " ORDER BY started DESC"
+    seen = set()
+    for r in db.execute(q, args).fetchall():
+        if r["host"] in seen:
+            continue
+        seen.add(r["host"])
+        new = db.execute("SELECT test, note FROM results WHERE run_id = ? AND verdict = 'NEW' ORDER BY seq",
+                         (r["id"],)).fetchall()
+        print(f"{BLD}{r['host']}{RST} ({r['os']}) run {r['id']} {when(r['started'])} "
+              f"{bsha(r)}: {RED + BLD if new else GRN}{len(new)} NEW{RST} of {r['failed']} failing")
+        for t in new:
+            print(f"  {t['test']:34} {DIM}{t['note'][:100]}{RST}")
+
+
+def cmd_test(a):
+    db = connect()
+    rows = db.execute("""SELECT u.os, u.host, u.started, u.branch, u.sha, u.label, r.result, r.secs, r.note, r.verdict
+                         FROM results r JOIN runs u ON u.id = r.run_id WHERE r.test = ?
+                         ORDER BY u.os, u.started""", (a.name,)).fetchall()
+    if not rows:
+        print(f"no results for {a.name}"); return
+    by = {}
+    for r in rows:
+        by.setdefault(r["os"], []).append(r)
+    for o, rs in by.items():
+        strip = "".join(GRN + "." + RST if r["result"] == "pass" else RED + "X" + RST if r["result"] == "fail"
+                        else DIM + "-" + RST for r in rs[-60:])
+        f = sum(r["result"] == "fail" for r in rs)
+        print(f"{BLD}{o}{RST}  {len(rs)} runs, {f} failed   {strip}")
+        for r in rs[-a.n:]:
+            c = GRN if r["result"] == "pass" else RED if r["result"] == "fail" else DIM
+            print(f"  {when(r['started'])}  {r['host'][:10]:10} {bsha(r)[:26]:26} "
+                  f"{c}{r['result']:4}{RST} {r['secs']:>4}s  {VCOL.get(r['verdict'], '')}{r['verdict']}{RST} "
+                  f"{DIM}{r['note'][:70]}{RST}")
+
+
+def cmd_flaky(a):
+    db = connect()
+    q = """SELECT u.os, r.test, COUNT(*) n, SUM(r.result = 'fail') f FROM results r JOIN runs u ON u.id = r.run_id
+           WHERE r.result IN ('pass', 'fail') {} GROUP BY u.os, r.test HAVING n >= ? AND f > 0 AND f < n
+           ORDER BY u.os, 1.0 * f / n DESC, n DESC"""
+    args = []
+    where = ""
+    if a.os:
+        where = "AND u.os = ?"; args.append(a.os)
+    args.append(a.min)
+    cur = None
+    for r in db.execute(q.format(where), args).fetchall():
+        if r["os"] != cur:
+            cur = r["os"]; print(f"{BLD}{cur}{RST}  (fail rate, runs)")
+        print(f"  {100 * r['f'] / r['n']:5.0f}%  {r['f']:>3}/{r['n']:<4} {r['test']}")
+
+
+def cmd_trend(a):
+    db = connect()
+    q, args = "SELECT * FROM runs WHERE tests >= ?", [a.min_tests]
+    if a.host:
+        q += " AND host = ?"; args.append(a.host)
+    q += " ORDER BY started DESC LIMIT ?"; args.append(a.n)
+    rows = list(reversed(db.execute(q, args).fetchall()))
+    if not rows:
+        print("no runs"); return
+    top = max(r["failed"] for r in rows) or 1
+    for r in rows:
+        nn = new_count(db, r["id"])
+        w = 40 * r["failed"] // top
+        wn = min(w, 40 * nn // top)
+        print(f"{when(r['started'])}  {r['host'][:9]:9} {bsha(r)[:24]:24} "
+              f"{r['failed']:>4}/{r['tests']:<4} {RED}{'█' * wn}{RST}{YEL}{'▒' * (w - wn)}{RST} "
+              f"{(str(nn) + ' NEW') if nn else ''}")
+    print(f"{DIM}█ NEW  ▒ other failures (known / flaky / failed before / first run){RST}")
+
+
+def main():
+    p = argparse.ArgumentParser(prog="qa-stats", description=__doc__.split("\n")[0])
+    sub = p.add_subparsers(dest="cmd")
+    s = sub.add_parser("ingest"); s.add_argument("dirs", nargs="*"); s.add_argument("--host", default="")
+    s.add_argument("--os", default=""); s.add_argument("--label", default=""); s.add_argument("-q", "--quiet", action="store_true")
+    s.set_defaults(fn=cmd_ingest)
+    for name, fn in (("runs", cmd_runs),):
+        s = sub.add_parser(name); s.add_argument("-n", type=int, default=20); s.add_argument("--host")
+        s.add_argument("--app"); s.add_argument("--all", action="store_true")
+        s.add_argument("--min-tests", type=int, default=20); s.set_defaults(fn=fn)
+    s = sub.add_parser("run"); s.add_argument("id", type=int); s.set_defaults(fn=cmd_run)
+    s = sub.add_parser("new"); s.add_argument("--host"); s.add_argument("--min-tests", type=int, default=20)
+    s.set_defaults(fn=cmd_new)
+    s = sub.add_parser("test"); s.add_argument("name"); s.add_argument("-n", type=int, default=12); s.set_defaults(fn=cmd_test)
+    s = sub.add_parser("flaky"); s.add_argument("--os"); s.add_argument("--min", type=int, default=3); s.set_defaults(fn=cmd_flaky)
+    s = sub.add_parser("trend"); s.add_argument("--host"); s.add_argument("-n", type=int, default=30)
+    s.add_argument("--min-tests", type=int, default=20); s.set_defaults(fn=cmd_trend)
+    argv = sys.argv[1:]
+    if not argv or (argv[0] not in sub.choices and argv[0] not in ("-h", "--help")):
+        argv = ["runs"] + argv           # no command: the runs list (options go to it)
+    a = p.parse_args(argv)
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()

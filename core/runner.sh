@@ -167,10 +167,18 @@ _status_meta_init() {
     local base=${tdir%/*}
     local kf=${ADAPTER_KNOWN_FAILURES:-${base:+$base/known-failures.txt}}
     local tf=${ADAPTER_TARGET_FILE:-${base:+$base/qa-target.txt}}
-    _STATUS_META=$(printf ',"app":%s,"app_root":%s,"tests_dir":%s,"known_failures":%s,"target_file":%s,"pid":%d,"host":%s,"harness":%s' \
+    # the OS, and the app checkout's branch + commit as the run starts (qa-stats keeps them per run)
+    local os branch="" sha="" root=${ADAPTER_APP_ROOT:-}
+    case "$(uname -s)" in Darwin) os=macOS ;; MINGW*|MSYS*|CYGWIN*) os=Windows ;; *) os=$(uname -s) ;; esac
+    if [[ -n "$root" ]] && command -v git >/dev/null 2>&1; then
+        branch=$(git -C "$root" rev-parse --abbrev-ref HEAD 2>/dev/null)
+        sha=$(git -C "$root" rev-parse --short=8 HEAD 2>/dev/null)
+    fi
+    _STATUS_META=$(printf ',"app":%s,"app_root":%s,"tests_dir":%s,"known_failures":%s,"target_file":%s,"pid":%d,"host":%s,"harness":%s,"os":%s,"branch":%s,"sha":%s,"label":%s' \
         "$(_json_str "${ADAPTER_NAME:-}")" "$(_json_str "${ADAPTER_APP_ROOT:-}")" "$(_json_str "$tdir")" \
         "$(_json_str "$kf")" "$(_json_str "$tf")" "$$" "$(_json_str "$(hostname 2>/dev/null || uname -n)")" \
-        "$(_json_str "${QA_HARNESS_ROOT:-}")")
+        "$(_json_str "${QA_HARNESS_ROOT:-}")" "$(_json_str "$os")" "$(_json_str "$branch")" "$(_json_str "$sha")" \
+        "$(_json_str "${QA_RUN_LABEL:-}")")
 }
 
 # Remember this results dir in ${XDG_CACHE_HOME:-~/.cache}/qa-harness/results-dirs
@@ -195,6 +203,8 @@ _write_status() {
         "$phase" "$i" "$total" "$curname" "$PASS" "$FAIL" "$SKIP" \
         "$elapsed" "$remaining" "$eta_epoch" "$eta_clock" "$now_epoch" "$_STATUS_META" \
         > "$STATUS_JSON.tmp" && mv -f "$STATUS_JSON.tmp" "$STATUS_JSON"
+    [[ -n "$LOG_FILE" ]] && cp -f "$STATUS_JSON" "${LOG_FILE%.log}.json" 2>/dev/null   # this run's own record (qa-stats)
+    [[ "$phase" == "done" ]] && _qa_stats_ingest
     { printf 'phase      %s\n'            "$phase"
       printf 'progress   %d/%d  %s\n'     "$i" "$total" "$curname"
       printf 'results    %d passed  %d failed  %d skipped\n' "$PASS" "$FAIL" "$SKIP"
@@ -277,6 +287,15 @@ run_test_file() {
     fi
 }
 
+# Add this run to the local stats ledger (bin/qa-stats, SQLite). Never fails a run:
+# no python3, a locked database, anything - it just does not record. QA_STATS=0 skips it.
+_qa_stats_ingest() {
+    [[ "${QA_STATS:-1}" == 0 ]] && return 0
+    local py; py=$(command -v python3 || command -v python) || return 0
+    [[ "$py" == *WindowsApps* ]] && return 0   # [Windows] the Store stub, not a Python
+    "$py" "${QA_HARNESS_ROOT:-.}/bin/qa-stats" ingest -q "$RESULTS_DIR" >/dev/null 2>&1 || true
+}
+
 # ── early exit: say why ──────────────────────────────────────────────────────
 # A run that ends before its "done" status (the app binary vanished mid-run, a
 # Ctrl+C, an adapter `exit`) used to leave status.json saying "running" - a
@@ -289,7 +308,9 @@ _qa_on_exit() {
     reason=${QA_ABORT_REASON:-"runner exited (code $rc)"}
     reason=${reason//\\/\/}; reason=${reason//\"/\'}
     sed -i "s/\"phase\":\"[a-z]*\"/\"phase\":\"aborted\",\"reason\":\"${reason//\//\\/}\"/" "$STATUS_JSON" 2>/dev/null
+    [[ -n "$LOG_FILE" ]] && cp -f "$STATUS_JSON" "${LOG_FILE%.log}.json" 2>/dev/null
     log "${RED}  ✗ RUN ABORTED — ${reason}${RESET}"
+    _qa_stats_ingest
 }
 
 # ── per-test watchdog ─────────────────────────────────────────────────────────

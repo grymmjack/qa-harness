@@ -57,6 +57,7 @@ seam is what lets one test file run against different apps. Full contract:
 | `drivers/windows/` | `qa-io.cs` (SendInput scan codes, per-monitor DPI-aware pixels, GDI capture, EnumWindows), ImageMagick shims, `qa-run` |
 | `report/qa-report.py` | project-agnostic HTML + JUnit report from a run's TSV (already portable) |
 | `bin/qa-dash`, `dash/` | the live dashboard over every run's results (any adapter) |
+| `bin/qa-stats` | the run history: a local SQLite ledger of every run, verdicts per OS, trends |
 | `adapters/` | one tiny manifest per app; `adapters/draw/` is the reference adapter |
 | `bin/qa` | entry point: load core + a driver + an adapter manifest, then run |
 | `examples/` | sample tests that exercise the driver against a trivial app |
@@ -113,6 +114,35 @@ ship a one-line wrapper with its own title and paths, as DRAW's `DEV/qa-dash.sh`
 does. Build-farm hosts appear as panels when your farm tooling writes
 `~/.cache/qa-dash/farm/<host>.json` (format in `dash/qa-dash.py`). Needs Python 3.9+
 with `rich`; [uv](https://docs.astral.sh/uv/) fetches it automatically.
+
+## Run history (`bin/qa-stats`)
+
+A local SQLite ledger of every run, so you can see how a suite is doing over time
+and whether a failure is new. Each run records its machine, OS, app, branch and
+commit in `run-<stamp>.json`. When the run ends, the runner adds it to
+`~/.local/share/qa-harness/qa-stats.db` (or `$QA_STATS_DB`). Nothing to install:
+plain Python 3, and `sqlite3` is in its standard library. `QA_STATS=0` turns the
+recording off. Without Python a run just isn't recorded; it never fails because of it.
+
+```bash
+bin/qa-stats                     # the latest runs: tests, failing, NEW, checks, time, state
+bin/qa-stats run 3228            # one run's failures, grouped by verdict
+bin/qa-stats new                 # the NEW failures of each machine's latest run
+bin/qa-stats test dock-small     # one test's history, a pass / fail strip per OS
+bin/qa-stats flaky --os Linux    # tests by failure rate
+bin/qa-stats trend               # failing tests per run, NEW in red
+bin/qa-stats ingest              # read every results dir this machine knows (first use,
+                                 # or runs from before the ledger)
+bin/qa-stats ingest DIR --host mac --os macOS    # runs copied from another machine
+```
+
+A verdict compares a run with the last 6 runs of the same test **on the same OS**,
+so a Windows failure is never called NEW just because it passes on Linux. A test
+listed in the run's known-failures file is **known**. Runs from other machines
+(a build farm) are added by copying their `run-*.tsv` + `run-*.json` here and
+ingesting them with `--host` / `--os`, as DRAW's `DEV/farm-check.sh stats` does.
+For anything the commands don't cover, query the database with `sqlite3`: there
+are two tables, `runs` and `results` (one row per test per run).
 
 ## Platforms
 
