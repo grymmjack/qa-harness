@@ -181,6 +181,14 @@ Framework `csc`; Git Bash runs the core; a portable ImageMagick 7 lives in
 - Coordinates are physical pixels (qa-io is per-monitor DPI-aware). Keys go out
   as scan codes: GLFW apps ignore virtual-key-only input.
 - MSYS pids are not Windows pids: the driver converts them (`ps -W`).
+- A box nobody asked for takes every click a test sends. Examples: Windows'
+  "Application Error" (a process that could not start: 0xc0000142 after hours of
+  launches), a crash reporter, a console left open by an app's failed shell
+  command. One once failed ~40 tests in a row. Before each test, and after a
+  failing one, the runner asks the driver for such windows (`qa-io dialogs`),
+  screenshots them (`FOREIGN-*.png`), closes them (`qa-io close`) and ends the
+  run if one stays. A failure found with one up says so in its result. Re-run
+  `setup.sh` after `qa-io.cs` changes.
 
 ## Adding an app (write an adapter)
 

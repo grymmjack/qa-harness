@@ -237,6 +237,7 @@ run_test_file() {
     # apron-multilayer-ops failed ~60 tests in a row (2026-12-09). Drivers that share
     # one real desktop across tests let them all go here.
     command -v driver_input_release_mods >/dev/null 2>&1 && driver_input_release_mods
+    _qa_foreign_check "before $name"
 
     # Check passed-test cache (skip unless --rerun-passed)
     if [[ $RERUN_PASSED -eq 0 ]] && grep -qxF "$name" "$PASSED_CACHE" 2>/dev/null; then
@@ -283,6 +284,9 @@ run_test_file() {
         echo "$name" >> "$PASSED_CACHE"
         _record_result "$name" pass "$_dur" ""
     else
+        # a box over the desktop is the likelier cause than the app: say so in the result
+        _qa_foreign_check "after $name failed"
+        [[ -n "$FOREIGN_SEEN" ]] && LAST_FAIL_MSG="[a window no test opened was up: $FOREIGN_SEEN] $LAST_FAIL_MSG"
         _record_result "$name" fail "$_dur" "$LAST_FAIL_MSG"
     fi
 }
@@ -294,6 +298,32 @@ _qa_stats_ingest() {
     local py; py=$(command -v python3 || command -v python) || return 0
     [[ "$py" == *WindowsApps* ]] && return 0   # [Windows] the Store stub, not a Python
     "$py" "${QA_HARNESS_ROOT:-.}/bin/qa-stats" ingest -q "$RESULTS_DIR" >/dev/null 2>&1 || true
+}
+
+# A box no test asked for (Windows' "Application Error", a crash reporter, a message
+# box an app left up) takes every click: each later test failed "action had no effect"
+# behind one for hours (thinkpad 2026-12-15). Drivers that can see them define
+# driver_foreign_windows; here: screenshot, close each, and end the run if one stays.
+FOREIGN_SEEN=""
+_qa_foreign_check() {
+    FOREIGN_SEEN=""
+    declare -F driver_foreign_windows >/dev/null || return 0
+    local list hw left shot exe cls title
+    list=$(driver_foreign_windows)
+    [[ -n "$list" ]] || return 0
+    shot="$SCREENSHOTS_DIR/FOREIGN-${CURRENT_TEST:-run}-$$.png"
+    driver_capture_full "$shot" >/dev/null 2>&1 || shot="(no screenshot)"
+    while IFS=$'\t' read -r hw _ exe cls title; do
+        [[ -n "$hw" ]] || continue
+        warn "a window no test opened is up ($1): [$exe] $cls \"$title\" - closing it (screenshot $shot)"
+        driver_close_window "$hw"
+        FOREIGN_SEEN="${FOREIGN_SEEN:+$FOREIGN_SEEN; }$exe \"$title\""
+    done <<< "$list"
+    sleep 1
+    left=$(driver_foreign_windows)
+    [[ -n "$left" ]] || { info "  ↳ closed"; return 0; }
+    QA_ABORT_REASON="a window no test opened stays up: $(cut -f3,5 <<< "$left" | head -1 | tr '\t' ' ') - every later click would land on it"
+    exit 3
 }
 
 # ── early exit: say why ──────────────────────────────────────────────────────

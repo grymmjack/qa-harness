@@ -62,6 +62,10 @@ driver_window_find()     { local p=""; [[ -n "${1:-}" ]] && p=$(_winpid "$1"); "
 driver_window_title()    { "$QA_IO" title "$1" 2>/dev/null | tr -d '\r'; }
 driver_window_activate() { "$QA_IO" activate "$1" 2>/dev/null; return 0; }
 driver_window_ready()    { return 0; }   # macOS-only need (see drivers/macos)
+# Message / error boxes up on the desktop that no test asked for (runner: before each
+# test and after a failing one). "hwnd<TAB>pid<TAB>exe<TAB>class<TAB>title" lines.
+driver_foreign_windows() { "$QA_IO" dialogs 2>/dev/null | tr -d '\r'; return 0; }
+driver_close_window()    { "$QA_IO" close "$1" 2>/dev/null; }
 driver_window_bounds()   { "$QA_IO" client "$1" 2>/dev/null | tr -d '\r'; }   # the CLIENT area
 driver_window_key()      { "$QA_IO" activate "$1" 2>/dev/null; "$QA_IO" key "$2"; }
 

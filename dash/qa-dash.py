@@ -550,10 +550,13 @@ def farm_probe(host: str, rdir: str, probe: str = "") -> dict:
     """a host's QA run: status.json, the fail rows of its newest run TSV, still running?
     Portable sh (no grep -P: macOS); probe "gitbash" runs it in Git Bash (Windows,
     whose SSH shell is cmd). LIVE = the runner process, or (no pgrep on Windows)
-    status.json written in the last 3 minutes."""
+    status.json written in the last 3 minutes, or its run log in the last 12 (one
+    test can run up to the 10-minute watchdog: status.json only moves between tests -
+    a slow test read STOPPED, thinkpad 2026-12-15)."""
     sh = (f'cat "{rdir}/status.json" 2>/dev/null; echo; echo ===; '
           f'f=$(ls -t "{rdir}"/run-*.tsv 2>/dev/null | head -1); [ -n "$f" ] && grep "$(printf \'\\tfail\\t\')" "$f"; echo ===; '
-          f'if pgrep -f "bin/qa --adapter" >/dev/null 2>&1 || [ -n "$(find "{rdir}/status.json" -mmin -3 2>/dev/null)" ]; '
+          f'if pgrep -f "bin/qa --adapter" >/dev/null 2>&1 || [ -n "$(find "{rdir}/status.json" -mmin -3 2>/dev/null)" ] '
+          f'|| [ -n "$(find "{rdir}" -maxdepth 1 -name "run-*.log" -mmin -12 2>/dev/null)" ]; '
           f'then echo LIVE; else echo GONE; fi\n')
     cmd = ["ssh", "-o", "ConnectTimeout=6", "-o", "BatchMode=yes", host,
            '"C:\\Program Files\\Git\\bin\\bash.exe" -s' if probe == "gitbash" else "sh -s"]

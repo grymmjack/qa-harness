@@ -7,6 +7,10 @@
 //
 //   qa-io move X Y | moverel DX DY | down B | up B | click B     (B: 1 left, 2 middle, 3 right, 8 back, 9 forward)
 //   qa-io keydown K | keyup K | key COMBO | type TEXT | scroll up|down [N]
+//   qa-io dialogs [PID]   visible message / error boxes (class #32770, a WerFault crash
+//                         window, a console / Terminal window titled cmd.exe), not PID's:
+//                         "hwnd<TAB>pid<TAB>exe<TAB>class<TAB>title"
+//   qa-io close HWND      press its OK / close it (WM_COMMAND IDOK, then WM_CLOSE)
 //   qa-io capture FILE.png              (the primary screen)
 //   qa-io find PID TITLE | title H | bounds H (frame) | client H (client area) | activate H | pid H
 //   qa-io seq TOKENS... | scale
@@ -48,6 +52,8 @@ static class QaIo {
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
     [DllImport("shcore.dll")] static extern int SetProcessDpiAwareness(int v);
     [DllImport("user32.dll")] static extern uint GetDpiForSystem();
@@ -184,6 +190,44 @@ static class QaIo {
         }, IntPtr.Zero);
         return hit;
     }
+    // A box nobody asked for - Windows' "Application Error" (a process that could not
+    // start: 0xc0000142 after hours of launches), a crash reporter, an app's own message
+    // box left up - sits over the desktop and takes every click a test sends, so each
+    // test after it fails "action had no effect" (thinkpad 2026-12-15, ~40 tests).
+    static string ClassOf(IntPtr h) { var sb = new StringBuilder(256); GetClassName(h, sb, 256); return sb.ToString(); }
+    static string ExeOf(uint pid) {
+        try { return System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; } catch { return "?"; }
+    }
+    static int Dialogs(uint skip) {
+        var lines = new List<string>();
+        EnumWindows((h, p) => {
+            if (!IsWindowVisible(h)) return true;
+            uint wp; GetWindowThreadProcessId(h, out wp);
+            if (skip != 0 && wp == skip) return true;
+            string cls = ClassOf(h), exe = ExeOf(wp);
+            // ... or a console / Terminal window an app's shell command left up: when cmd.exe
+            // cannot start, Windows Terminal keeps its window open with the error (thinkpad
+            // 2026-12-15, DRAW's font scan)
+            bool console = (cls == "ConsoleWindowClass" || cls == "CASCADIA_HOSTING_WINDOW_CLASS")
+                           && Title(h).IndexOf("cmd.exe", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool box = cls == "#32770" || exe.Equals("WerFault", StringComparison.OrdinalIgnoreCase) || console;
+            if (!box) return true;
+            RECT r; GetWindowRect(h, out r);
+            if (r.R - r.L < 40 || r.B - r.T < 20) return true;   // a hidden helper, not a box
+            lines.Add(h.ToInt64() + "\t" + wp + "\t" + exe + "\t" + cls + "\t" + Title(h));
+            return true;
+        }, IntPtr.Zero);
+        foreach (var l in lines) Console.WriteLine(l);
+        return lines.Count > 0 ? 0 : 1;
+    }
+    static int Close(IntPtr h) {
+        if (!IsWindow(h)) return 0;
+        PostMessage(h, 0x0111, (IntPtr)1, IntPtr.Zero);   // WM_COMMAND IDOK: a message box's OK
+        Ms(300);
+        if (IsWindow(h) && IsWindowVisible(h)) { PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero); Ms(300); }   // WM_CLOSE
+        return IsWindow(h) && IsWindowVisible(h) ? 1 : 0;
+    }
+
     static void Activate(IntPtr h) {
         if (IsIconic(h)) ShowWindow(h, 9);
         // Already in front: nothing to do. The harness activates before EVERY input,
@@ -255,6 +299,8 @@ static class QaIo {
                     GetClientRect(h, out r); ClientToScreen(h, ref o);
                     Console.WriteLine(o.X + " " + o.Y + " " + (r.R - r.L) + " " + (r.B - r.T)); return 0;
                 }
+                case "dialogs": return Dialogs(a.Length > 1 && a[1].Length > 0 ? uint.Parse(a[1]) : 0);
+                case "close": return Close(new IntPtr(long.Parse(a[1])));
                 case "activate": { IntPtr h = new IntPtr(long.Parse(a[1])); if (!IsWindow(h)) return 1; Activate(h); return 0; }
                 case "seq": return Seq(a, 1);
             }
