@@ -91,7 +91,21 @@ snap_region() {
     dbg "snap_region vp=($vx,$vy ${vw}x${vh}) → px=($rx,$ry ${rw}x${rh}) label=$label"
 
     _qa_focus
-    sleep 1
+    # let the app finish the frame: settled (qa_settle - the frame record), 1 s at
+    # most; a real desktop's compositor shows it a frame or two later
+    qa_settle 1 || true
+    [[ -z "${QA_IN_XVFB:-}" ]] && sleep 0.1
+
+    # the region alone when the driver can (and no -where dump wants the window)
+    if [[ ${DUMP_SNAPS:-0} -ne 1 ]] && declare -F driver_capture_rect >/dev/null; then
+        local wx wy ww wh
+        read -r wx wy ww wh < <(adapter_window_bounds)
+        if driver_capture_rect "$SNAP_RESULT" $(( wx + rx )) $(( wy + ry )) "$rw" "$rh"; then
+            SNAP_RECT["$SNAP_RESULT"]="$rx $ry $rw $rh"
+            [[ -n "$CURRENT_REGION" ]] && SNAP_REGION["$SNAP_RESULT"]="$CURRENT_REGION"
+            return 0
+        fi
+    fi
 
     if _capture_client_area "$wintmp"; then
         dbg "snap_region client_area=$(identify -format '%wx%h' "$wintmp" 2>/dev/null) sub-crop=${rw}x${rh}+${rx}+${ry}"

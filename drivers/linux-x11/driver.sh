@@ -141,6 +141,18 @@ driver_capture_full() {
     [[ -s "$out" ]]
 }
 
+# driver_capture_rect OUT X Y W H - just that screen rectangle (optional verb: the
+# core falls back to driver_capture_full + a crop). One PNG of the region instead
+# of a full-screen PNG decoded and re-encoded twice - snap_region's main cost.
+# X11 (scrot -a) only; under spectacle / a Wayland session: the fallback.
+driver_capture_rect() {
+    local out=$1
+    [[ -n "${WAYLAND_DISPLAY:-}" || -n "${QA_CAPTURE:-}" ]] && return 1
+    rm -f "$out"
+    scrot -o -a "$2,$3,$4,$5" "$out" 2>/dev/null
+    [[ -s "$out" ]]
+}
+
 # ── target / lifecycle ───────────────────────────────────────────────────────
 # ── window handles (the adapter keeps one per app instance) ─────────────────
 # driver_window_find PID TITLE → handle ("" = none). With a PID only that
@@ -172,6 +184,8 @@ driver_window_find() {
 driver_window_title()    { xdotool getwindowname "$1" 2>/dev/null; }          # H → title (fails if gone)
 driver_window_activate() { xdotool windowactivate --sync "$1" 2>/dev/null; xdotool windowfocus --sync "$1" 2>/dev/null; return 0; }
 driver_window_ready()    { return 0; }   # macOS-only need (see drivers/macos)
+# X input focus only, no activation (optional verb - an Xvfb with no window manager)
+driver_window_focus()    { xdotool windowfocus "$1" 2>/dev/null; return 0; }
 driver_window_bounds() {  # H → "X Y W H" (frame geometry as the WM reports it)
     local X Y WIDTH HEIGHT
     eval "$(xdotool getwindowgeometry --shell "$1" 2>/dev/null)"

@@ -90,6 +90,50 @@ One caveat is per-adapter, not core: an adapter that pins a fixed app-`HOME`/con
 path must derive it from `QA_RESULTS_DIR` (as the kaleidotron adapter does) or two
 runs of *that* app share one app sandbox.
 
+### `--jobs N` - N tests at once on one machine
+
+`bin/qa ... --jobs 6` (or `-j 6`) runs the suite on N workers, each a full runner
+under its own Xvfb (offscreen only - a real desktop has one screen). The parent
+queues the tests longest first (ledger medians), workers pop the queue, and the
+results merge into one run (log, durations, passed cache, ledger). The adapter
+keeps the workers apart with `adapter_par_worker I DIR` (DRAW: a copy of the
+checkout + binary per worker). Each run takes its own *lane* (a lock in
+`~/.cache/qa-harness/par/lanes`), so two parallel runs at once never share those
+copies. Workers run at `nice 5` with `LP_NUM_THREADS=2` (Mesa's software GL).
+
+### Frame sync - waits that end when the app has settled
+
+An app can write a frame record: a file it rewrites at the end of every frame
+with four little-endian uint32 - frames run, frames that saw input, settled
+frames in a row, flags. A settled frame saw no input, left nothing to redraw and
+had no delay counting (a tooltip about to show). The adapter points
+`QA_SYNC_FILE` at it (DRAW: `--option QA_SYNC=<file>`, DRAW's `CORE/QA-SYNC`).
+
+- `qa_settle CAP` returns once the app has run 4+ frames since the call and the
+  last 3 were settled, else after CAP seconds (a modal loop stops the frames; an
+  app without the record; macOS bash 3.2 without `EPOCHREALTIME`).
+- `wait_for SECS MSG` uses it unless MSG names something on the clock (tooltip,
+  hover, delay, repeat, blink, play, anim, timer, compile, job, ... -
+  `QA_SYNC_CLOCK_RE` in `core/input.sh`); `wait_real` always sleeps.
+- `snap_region` waits with it (was a fixed 1 s) and, on X11, grabs only the
+  region (`driver_capture_rect`, `scrot -a`) instead of the screen + two crops.
+- The launch waits for 10+ frames with a settled streak instead of looking at
+  pixels, and under Xvfb skips the window-manager waits.
+- Off: `QA_SYNC=0` for a run, `# QA-SYNC: off` in a test's header.
+
+### `# QA-OS:` - a test for some systems only
+
+`# QA-OS: linux macos` runs a test only there; `# QA-OS: !windows` everywhere
+but. The runner skips it elsewhere (SKIP with the reason), so a test that cannot
+work on a platform (a screen too small, a missing input path) says so in the
+test instead of a known-failures line.
+
+### Profiling (`QA_PROFILE=1`, `bin/qa-profile`)
+
+`QA_PROFILE=1 bin/qa ...` times every harness function and every `sleep` into
+`$RESULTS_DIR/profile/<test>.tsv`; `bin/qa-profile DIR [--tests]` reports the
+phases, the sleeps by caller and the helpers by their own time.
+
 ## Watching runs (`bin/qa-dash`)
 
 A live terminal dashboard for every run on the machine, any adapter: progress,

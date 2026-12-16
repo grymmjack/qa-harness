@@ -368,6 +368,12 @@ draw_focus() {
         new_wid=$(driver_window_find "$DRAW_PID" "$WINDOW_TITLE")
         [[ -n "$new_wid" ]] && DRAW_WID="$new_wid"
     fi
+    # Offscreen (our Xvfb, no window manager): nothing to activate or wait for -
+    # the X focus alone (once per input; was activate --sync + focus --sync + 50 ms)
+    if [[ -n "${QA_IN_XVFB:-}" && "${QA_OS:-Linux}" == Linux ]] && declare -F driver_window_focus >/dev/null; then
+        driver_window_focus "$DRAW_WID"
+        return 0
+    fi
     driver_window_activate "$DRAW_WID"
     sleep 0.05
 }
@@ -588,15 +594,22 @@ draw_launch() {
     # errors 300-315, out of memory) prints "Runtime error: ..." to the console
     # log and exits, instead of a kdialog / zenity alert - which reaches the
     # user's real desktop (D-Bus / Wayland), not the offscreen display.
-    ( cd "$DRAW_ROOT" && QB64PE_NOPROMPT=y exec "$DRAW_BIN" --config "$QA_CFG" $DRAW_EXTRA_ARGS $DRAW_TEST_OPTIONS ) > "$DRAW_CONSOLE_LOG" 2>&1 &
+    # QA_SYNC: DRAW rewrites a frame record there every frame (CORE/QA-SYNC) - the
+    # core's qa_settle / wait_for end a wait once DRAW has settled. Removed first:
+    # a record left by the last launch would read as this one's.
+    export QA_SYNC_FILE="$RESULTS_DIR/draw-sync.bin"
+    rm -f "$QA_SYNC_FILE"
+    local sync_opt=""
+    [[ "${QA_SYNC:-1}" != 0 ]] && sync_opt="--option QA_SYNC=$(native_path "$QA_SYNC_FILE")"
+    ( cd "$DRAW_ROOT" && QB64PE_NOPROMPT=y exec "$DRAW_BIN" --config "$QA_CFG" $DRAW_EXTRA_ARGS $DRAW_TEST_OPTIONS $sync_opt ) > "$DRAW_CONSOLE_LOG" 2>&1 &
     DRAW_PID=$!
 
     info "Waiting for window (up to ${timeout}s) — PID=$DRAW_PID"
     local i=0
-    while [[ $i -lt $(( timeout * 2 )) ]]; do
+    while [[ $i -lt $(( timeout * 5 )) ]]; do
         DRAW_WID=$(driver_window_find "$DRAW_PID" "$WINDOW_TITLE")
         [[ -n "$DRAW_WID" ]] && break
-        sleep 0.5
+        sleep 0.2
         i=$(( i + 1 ))
     done
 
@@ -609,18 +622,42 @@ draw_launch() {
         echo "ERROR: DRAW's window could not be made the active app - stopping rather than sending input to another app" >&2
         exit 1
     fi
+    # Offscreen (our own Xvfb): no window manager - nothing to focus, park or
+    # animate, so none of the waits for one.
+    local nowm=0
+    [[ -n "${QA_IN_XVFB:-}" && "${QA_OS:-Linux}" == Linux ]] && nowm=1
     draw_focus
-    sleep 0.3
+    (( nowm )) || sleep 0.3
     driver_window_activate "$DRAW_WID"
-    sleep 0.2
+    (( nowm )) || sleep 0.2
     # Meta+Home is the KDE window manager's "park" shortcut - Linux only. On a
     # Mac DRAW gets it as Home and FLIPS the layer (an undo step in every test);
     # on Windows Win+Home minimises the other windows.
-    if [[ "${QA_OS:-Linux}" == Linux ]]; then
+    if [[ "${QA_OS:-Linux}" == Linux ]] && (( ! nowm )); then
         info "Positioning window (Meta+Home)..."
         driver_input_seq key super+Home
+        sleep 0.5   # let the WM finish the window animation
+    elif [[ "${QA_OS:-Linux}" != Linux ]]; then
+        sleep 0.5
     fi
-    sleep 0.5   # let the WM finish the window animation
+    # No WM: nothing waited above, and the window can still be QB64-PE's first
+    # 640x400 one - wait (up to 5 s) for DRAW to size it as the model says
+    if (( nowm )); then
+        local gx gy gw gh gn=0
+        while (( gn < 100 )); do
+            read -r gx gy gw gh <<< "$(driver_window_bounds "$DRAW_WID")"
+            (( ${gw:-0} >= VIEWPORT_W * DISPLAY_SCALE - 4 && ${gh:-0} >= VIEWPORT_H * DISPLAY_SCALE - 4 )) && break
+            sleep 0.05; gn=$(( gn + 1 ))
+        done
+        # ... and stops moving (DRAW places it once sized): the same spot twice
+        local px="" py=""
+        while (( gn < 100 )); do
+            sleep 0.05; gn=$(( gn + 1 ))
+            px=$gx; py=$gy
+            read -r gx gy gw gh <<< "$(driver_window_bounds "$DRAW_WID")"
+            [[ "$gx,$gy" == "$px,$py" ]] && break
+        done
+    fi
     _update_win_pos
     info "Window position: ${WIN_ABS_X},${WIN_ABS_Y}"
     if [[ "$DECORATION_H" -eq 0 ]]; then
@@ -628,8 +665,44 @@ draw_launch() {
     fi
     info "Decoration height: ${DECORATION_H}px"
     _verify_geometry_model
-    _wait_painted 20
-    sleep 0.3
+    # DRAW reports its frames (QA_SYNC): painted and settled = 10+ frames run, the
+    # last 3 settled. Else (an older DRAW, QA_SYNC=0) look at the pixels.
+    if _launch_settled 20; then
+        # DRAW places its window during its first frames: read it again, until two
+        # reads agree (the pixel wait below does the same between its captures)
+        local lp="" ln=0
+        while (( ln < 40 )); do
+            _update_win_pos
+            [[ "$WIN_ABS_X,$WIN_ABS_Y" == "$lp" ]] && break
+            lp="$WIN_ABS_X,$WIN_ABS_Y"; sleep 0.05; ln=$(( ln + 1 ))
+        done
+        info "Window position: ${WIN_ABS_X},${WIN_ABS_Y}"
+    else
+        _wait_painted 20
+        sleep 0.3
+    fi
+}
+
+# _launch_settled SECS - DRAW has run 10+ frames and the last 3 were settled
+# (its first frames draw the whole GUI, so a settled streak after them means
+# painted). 1 = no frame record within 6 s, or not settled in SECS.
+_launch_settled() {
+    local limit=${1:-20} t0=$SECONDS f s
+    [[ "${QA_SYNC:-1}" == 0 || -z "${QA_SYNC_FILE:-}" ]] && return 1
+    while (( SECONDS - t0 < limit )); do
+        if [[ -s "$QA_SYNC_FILE" ]]; then
+            read -r f _ s _ <<< "$(od -An -tu4 -N16 "$QA_SYNC_FILE" 2>/dev/null)"
+            if [[ -n "$f" ]] && (( f >= 10 && s >= 3 )); then
+                info "DRAW settled after $f frames"
+                return 0
+            fi
+        elif (( SECONDS - t0 >= 6 )); then
+            return 1
+        fi
+        sleep 0.05
+    done
+    warn "DRAW had not settled after ${limit}s (frame record) - looking at its pixels"
+    return 1
 }
 adapter_launch() { draw_launch "$@"; }
 
@@ -702,7 +775,8 @@ draw_quit() {
     if [[ -n "$DRAW_PID" ]] && kill -0 "$DRAW_PID" 2>/dev/null; then
         info "Closing DRAW (PID $DRAW_PID)..."
         driver_window_key "$DRAW_WID" ctrl+q || true
-        sleep 0.5
+        local qn=0   # up to 0.5 s to exit by itself (most quits take < 0.1 s)
+        while (( qn < 10 )) && kill -0 "$DRAW_PID" 2>/dev/null; do sleep 0.05; qn=$(( qn + 1 )); done
         if kill -0 "$DRAW_PID" 2>/dev/null; then
             kill "$DRAW_PID" 2>/dev/null || true
         fi
@@ -795,11 +869,12 @@ adapter_console_log() { echo "${DRAW_CONSOLE_LOG:-}"; }
 # Most of a test's files sit in the checkout: the QA config (QA/DRAW.qa.cfg), the
 # state dump (QA/.dock-dump.txt, 480 tests), fixtures, workspaces dirs, files
 # DRAW writes beside its assets. Worker I runs from its own copy, kept between
-# runs (~/.cache/qa-harness/par/draw/wI; rsync copies only what changed), with a
+# runs (~/.cache/qa-harness/par/draw/lL-wI; rsync copies only what changed), with a
 # copy of the user's DRAW data folder and its own TMPDIR (the console log).
 adapter_par_worker() {
     local i=$1 dir=$2 sb
-    sb="${QA_PAR_SANDBOX:-${XDG_CACHE_HOME:-$HOME/.cache}/qa-harness/par/draw}/w$i"
+    # (one set per lane - core/parallel.sh QA_PAR_LANE - so runs at once never share)
+    sb="${QA_PAR_SANDBOX:-${XDG_CACHE_HOME:-$HOME/.cache}/qa-harness/par/draw}/${QA_PAR_LANE:+l$QA_PAR_LANE-}w$i"
     mkdir -p "$sb" "$dir/data"
     rsync -a --delete \
         --exclude=.git --exclude=/.claude --exclude=/PLANS --exclude=/docs \

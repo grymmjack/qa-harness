@@ -177,9 +177,71 @@ park_mouse() {
     sleep 0.05
 }
 
-# wait N seconds with a message
+# ── frame sync ───────────────────────────────────────────────────────────────
+# An adapter whose app can say "I have settled" sets QA_SYNC_FILE: a file the app
+# rewrites at the end of every frame with four little-endian uint32 - frames run,
+# frames that saw input, settled frames in a row, flags (DRAW: --option QA_SYNC=,
+# CORE/QA-SYNC). A settled frame saw no input and left nothing to redraw.
+#
+# qa_settle CAP - returns 0 as soon as the app has run 4+ frames since the call and
+# the last 3 were settled, else 1 after CAP seconds (a modal loop, a busy app, an
+# app without the record, bash without EPOCHREALTIME - macOS bash 3.2). The wait
+# starts after the input was sent, so the input is in the app's queue: 4 frames
+# (~65 ms at 60 fps) pick it up, and the streak resets on the frame that does.
+# QA_SYNC=0 (environment) or a test's `# QA-SYNC: off` header: always CAP.
+_qa_us() {   # seconds ("0.35", "2") -> microseconds
+    local s=$1 i f=""
+    i=${s%%.*}; [[ "$s" == *.* ]] && f=${s#*.}
+    f="${f}000000"; f=${f:0:6}
+    echo $(( 10#${i:-0} * 1000000 + 10#$f ))
+}
+_qa_sync_read() { od -An -tu4 -N16 "$QA_SYNC_FILE" 2>/dev/null; }
+_qa_now_us() { local t=${EPOCHREALTIME//[.,]/}; echo "$t"; }
+QA_SYNC_SAVED_US=0   # this test: time the synced waits did not sleep (reported by the runner)
+qa_settle() {
+    local cap=$1
+    if [[ "${QA_SYNC:-1}" == 0 || "${QA_SYNC_OFF:-0}" == 1 || -z "${QA_SYNC_FILE:-}" \
+          || -z "${EPOCHREALTIME:-}" || ! -s "$QA_SYNC_FILE" ]]; then
+        sleep "$cap"; return 1
+    fi
+    local f0 f s t0 capus now
+    t0=$(_qa_now_us); capus=$(_qa_us "$cap")
+    read -r f0 _ <<< "$(_qa_sync_read)"
+    [[ -z "$f0" ]] && { sleep "$cap"; return 1; }
+    while :; do
+        command sleep 0.02
+        read -r f _ s _ <<< "$(_qa_sync_read)"
+        now=$(_qa_now_us)
+        if [[ -n "$f" ]] && (( f - f0 >= 4 && s >= 3 )); then
+            (( capus > now - t0 )) && QA_SYNC_SAVED_US=$(( QA_SYNC_SAVED_US + capus - (now - t0) ))
+            return 0
+        fi
+        (( now - t0 >= capus )) && return 1
+    done
+}
+
+# wait_for SECS [MSG] - let the app react. Synced (qa_settle: ends once the app has
+# settled, SECS at most) unless MSG names something that runs on the clock - a
+# tooltip / hover delay, a key repeat, a blink, playback, a timer, a background
+# job - which no frame state can tell is over. wait_real always sleeps SECS.
+QA_SYNC_CLOCK_RE='tooltip|hover|delay|repeat|blink|double|play|anim|autosave|timer|music|sound|hold|fade|splash|compile|code|job|run|tick|second|idle|flash|cycl|march|thumb|preview|watch|poll|heartbeat|instance|clip|record|take|loop|async|background|browse|scan|font|thread|shell|launch|start|quit|exit|crash'
 wait_for() {
-    local secs=$1 msg=${2:-"settling..."}
+    local secs=$1 msg=${2:-"settling..."} lc
+    lc=$(printf '%s' "$msg" | tr '[:upper:]' '[:lower:]')
+    if [[ "${QA_SYNC_FILE:-}" && ! "$lc" =~ $QA_SYNC_CLOCK_RE ]]; then
+        local t0; t0=$(_qa_now_us)
+        if qa_settle "$secs"; then
+            info "Waited $(( ($(_qa_now_us) - t0) / 1000 ))ms of ${secs}s — $msg (settled)"
+            return 0
+        fi
+        info "Waited ${secs}s — $msg"
+        return 0
+    fi
+    info "Waiting ${secs}s — $msg"
+    sleep "$secs"
+}
+wait_real() {
+    local secs=$1 msg=${2:-"waiting..."}
     info "Waiting ${secs}s — $msg"
     sleep "$secs"
 }

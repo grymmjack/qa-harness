@@ -67,6 +67,20 @@ qa_par_run() {   # qa_par_run TEST_FILE...  (exits)
     local -a files=("$@") pids=()
     local f nm i wdir n_total n_done p f_ n_fail line t0=$SECONDS
     PAR_ROOT="$RESULTS_DIR/par"
+    # QA_PAR_LANE: this run's lane - a number no other live parallel run holds, so
+    # two runs at once never share an adapter's worker sandboxes (DRAW: a copy of the
+    # checkout per worker, kept between runs). Held by a lock fd until this runner
+    # exits. (2026-12-16: a -j2 check reused the w1 / w2 a -j8 run was running in.)
+    if [[ -z "${QA_PAR_LANE:-}" ]]; then
+        local lanes="${XDG_CACHE_HOME:-$HOME/.cache}/qa-harness/par/lanes" l
+        mkdir -p "$lanes"
+        for (( l = 1; l <= 32; l++ )); do
+            exec {_QA_LANE_FD}>"$lanes/$l.lock"
+            if flock -n "$_QA_LANE_FD"; then export QA_PAR_LANE=$l; break; fi
+            exec {_QA_LANE_FD}>&-
+        done
+        [[ -z "${QA_PAR_LANE:-}" ]] && export QA_PAR_LANE=$$
+    fi
     rm -rf "$PAR_ROOT"; mkdir -p "$PAR_ROOT"
     QA_QUEUE="$PAR_ROOT/queue.txt"
     # longest first: the long tail finishes while the short ones fill the gaps
@@ -79,6 +93,22 @@ qa_par_run() {   # qa_par_run TEST_FILE...  (exits)
     (( n_total < JOBS )) && JOBS=$n_total
     (( JOBS < 1 )) && { log "Nothing to run (every test passed before; --rerun-passed to redo)."; exit 0; }
     cp "$QA_QUEUE" "$RESULTS_DIR/run-plan.txt"
+    # CPU budget: each worker's app under Xvfb renders in software (Mesa llvmpipe,
+    # LP_NUM_THREADS=2) - ~2 cores. Past the free cores, frames slow down and every
+    # timer-based behaviour in the app (key repeat after 0.3 s, a double-click
+    # window, a drag threshold) starts to fail: 2026-12-16, load 30 on 16 cores,
+    # the same tests failed alike with and without frame sync. Fewer workers then
+    # (QA_JOBS_FORCE=1 keeps N).
+    local ncpu load free cap
+    ncpu=$(nproc 2>/dev/null || echo 4)
+    load=$(awk '{printf "%d", $1 + 0.5}' /proc/loadavg 2>/dev/null || echo 0)
+    free=$(( ncpu - load )); (( free < 2 )) && free=2
+    cap=$(( free / ${QA_CORES_PER_JOB:-2} )); (( cap < 1 )) && cap=1
+    if (( JOBS > cap )) && [[ "${QA_JOBS_FORCE:-0}" != 1 ]]; then
+        log " Parallel: $JOBS workers asked, $cap fit ($ncpu cores, load $load, ~${QA_CORES_PER_JOB:-2} a worker) - running $cap (QA_JOBS_FORCE=1 for $JOBS)"
+        JOBS=$cap
+        (( JOBS > n_total )) && JOBS=$n_total
+    fi
     log " Parallel: $n_total tests on $JOBS workers (longest first) -> $PAR_ROOT"
     _status_meta_init
     _register_results_dir

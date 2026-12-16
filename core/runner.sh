@@ -305,6 +305,9 @@ run_test_file() {
     # Optional adapter hook: derive per-test launch options from the test file
     # (e.g. DRAW's `# QA-OPTIONS:` → --option overrides) before the app starts.
     if declare -F adapter_pre_launch >/dev/null; then adapter_pre_launch "$test_file"; fi
+    # `# QA-SYNC: off` - this test's waits sleep their full time (see qa_settle)
+    QA_SYNC_OFF=0
+    grep -qiE '^[[:space:]]*#[[:space:]]*QA-SYNC:[[:space:]]*off' "$test_file" 2>/dev/null && QA_SYNC_OFF=1
     _crash_snapshot
     adapter_launch 15
     # Run it under a watchdog (a hung test must never leave the run in limbo).
