@@ -123,6 +123,18 @@ had no delay counting (a tooltip about to show). The adapter points
 - A picture that animates never settles: `QA_SNAP_NOW=1 snap_region ...` captures at once
   (burst checks of an animation - no settle wait, no aliasing with its loop).
 
+### Flight recorder - a film of every failed test
+
+Each test is filmed (Linux / X11: `ffmpeg` x11grab of the test's display, 5 fps,
+x264 ultrafast - a few % of a core); a test that passes throws its film away. A
+failed test keeps `videos/<test>.mkv` in the results folder, its timeline
+`videos/<test>.timeline.tsv` (every log line with its ms into the test) and
+`videos/<test>-sheet.png`: ~24 frames cropped to the app's window, each labelled with
+its time and the log line at that moment - the frame where a check failed shows the
+FAIL. `bin/qa-video-sheet VIDEO TIMELINE OUT.png` remakes a sheet. `QA_VIDEO=0` turns
+it off; `QA_VIDEO_FPS`, `QA_VIDEO_CRF` tune it. A driver films when it has
+`driver_record_start OUT` / `driver_record_stop` (macOS / Windows: not yet).
+
 ### `# QA-OS:` - a test for some systems only
 
 `# QA-OS: linux macos` runs a test only there; `# QA-OS: !windows` everywhere

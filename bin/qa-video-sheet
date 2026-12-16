@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# qa-video-sheet VIDEO TIMELINE OUT.png [FRAMES] - a failed test's film as one
+# picture: FRAMES (24) evenly spaced frames, each labelled with its time into the
+# test and the test's last log line before it (TIMELINE: "ms<TAB>line" rows the
+# runner writes while it films - core/runner.sh QA_VIDEO). Frames around a FAIL
+# say so. Needs ffmpeg + ImageMagick.
+set -u
+v=$1 tl=$2 out=$3 n=${4:-24}
+command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null || exit 1
+IM=magick; command -v magick >/dev/null || IM=""
+dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$v" 2>/dev/null)
+[[ -n "$dur" ]] || exit 1
+step=$(awk -v d="$dur" -v n="$n" 'BEGIN { s = d / n; if (s < 1) s = 1; printf "%.2f", s }')
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/qa-sheet.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+ffmpeg -nostdin -v error -i "$v" -vf "fps=1/$step" "$tmp/f%03d.png" || exit 1
+# and the very end (the failure is often in the last second)
+nf=$(ls "$tmp"/f*.png | wc -l)
+ffmpeg -nostdin -v error -sseof -0.3 -i "$v" -frames:v 1 "$tmp/f$(printf %03d $(( nf + 1 ))).png" 2>/dev/null
+# the app's window only: the box of what is not background in the last frame (the
+# screen is mostly empty under Xvfb), the same crop on every frame
+# (the largest box over the frames - the app may not be up yet, or gone, in some;
+# the median drops the pointer)
+box="" best=0
+for f in "$tmp"/f*.png; do
+    b=$(${IM:-convert} "$f" -statistic Median 15x15 -fuzz 3% -format '%@' info: 2>/dev/null)
+    [[ "$b" =~ ^([0-9]+)x([0-9]+) ]] || continue
+    (( BASH_REMATCH[1] * BASH_REMATCH[2] > best )) && { best=$(( BASH_REMATCH[1] * BASH_REMATCH[2] )); box=$b; }
+done
+if [[ "$box" =~ ^([0-9]+)x([0-9]+)\+([0-9]+)\+([0-9]+)$ ]] && (( BASH_REMATCH[1] > 64 && BASH_REMATCH[2] > 64 )); then
+    ${IM:+$IM} mogrify -crop "$box" +repage -resize '640x>' "$tmp"/f*.png
+else
+    ${IM:+$IM} mogrify -resize 640x "$tmp"/f*.png
+fi
+# a font by path: ImageMagick builds without a default font draw no labels at all
+font=""
+command -v fc-match >/dev/null && font=$(fc-match --format '%{file}' 'DejaVu Sans Mono' 2>/dev/null)
+[[ -f "$font" ]] || font=$(ls /System/Library/Fonts/Menlo.ttc /System/Library/Fonts/Monaco.ttf 2>/dev/null | head -1)
+args=()
+i=0
+for f in "$tmp"/f*.png; do
+    t=$(awk -v i="$i" -v s="$step" -v d="$dur" 'BEGIN { x = i * s; if (x > d) x = d; printf "%.1f", x }')
+    [[ "$f" == "$(ls "$tmp"/f*.png | tail -1)" ]] && t=$(awk -v d="$dur" 'BEGIN { printf "%.1f", d }')
+    # the last log line at or before t, and whether a FAIL came in the step before it
+    lab=$(awk -F'\t' -v t="$t" -v s="$step" '
+        $1 / 1000 <= t { l = $2 }
+        $1 / 1000 > t - s && $1 / 1000 <= t && $2 ~ /FAIL/ && !f { f = $2 }
+        END { if (f) l = f; gsub(/^ +/, "", l); printf "%s", substr(l, 1, 90) }' "$tl" 2>/dev/null)
+    args+=(-label "${t}s  ${lab//%/%%}" "$f")
+    i=$(( i + 1 ))
+done
+(( ${#args[@]} )) || exit 1
+${IM:+$IM} montage ${font:+-font "$font"} -background '#202020' -fill '#e0e0e0' -pointsize 11 "${args[@]}" \
+    -tile 4x -geometry +4+4 "$out"

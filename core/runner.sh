@@ -61,7 +61,15 @@ CYAN="\033[0;36m"
 RESET="\033[0m"
 
 # ── logging + tally ───────────────────────────────────────────────────────────
-log()  { echo -e "$*"; [[ -n "$LOG_FILE" ]] && echo -e "$*" >> "$LOG_FILE"; }
+log()  {
+    echo -e "$*"; [[ -n "$LOG_FILE" ]] && echo -e "$*" >> "$LOG_FILE"
+    # the flight recorder's timeline: each line with its ms into the test (QA_VIDEO)
+    if [[ -n "${QA_TIMELINE:-}" && -n "${EPOCHREALTIME:-}" ]]; then
+        local p=$* t=${EPOCHREALTIME/./}
+        p=${p//"$GREEN"/}; p=${p//"$RED"/}; p=${p//"$YELLOW"/}; p=${p//"$CYAN"/}; p=${p//"$RESET"/}
+        printf '%s\t%s\n' $(( (t - QA_TL_T0) / 1000 )) "$p" >> "$QA_TIMELINE"
+    fi
+}
 info() { log "${CYAN}  »${RESET} $*"; }
 dbg()  { [[ $VERBOSE -eq 1 ]] && { echo -e "${YELLOW}  ◦${RESET} $*" >&2; [[ -n "$LOG_FILE" ]] && echo -e "${YELLOW}  ◦${RESET} $*" >> "$LOG_FILE"; }; }
 pass() { log "${GREEN}  ✓ PASS${RESET} — $*"; PASS=$(( PASS + 1 )); }
@@ -310,13 +318,35 @@ run_test_file() {
     grep -qiE '^[[:space:]]*#[[:space:]]*QA-SYNC:[[:space:]]*off' "$test_file" 2>/dev/null && QA_SYNC_OFF=1
     _crash_snapshot
     QA_SYNC_SAVED_US=0
+    # flight recorder (QA_VIDEO=0: off): film the test, keep it only if it fails
+    local _vid=""
+    QA_TIMELINE=""
+    if [[ "${QA_VIDEO:-1}" != 0 ]] && declare -F driver_record_start >/dev/null && [[ -n "${EPOCHREALTIME:-}" ]]; then
+        mkdir -p "$RESULTS_DIR/videos"
+        _vid="$RESULTS_DIR/videos/$name.mkv"
+        rm -f "$_vid" "$RESULTS_DIR/videos/$name".* "$RESULTS_DIR/videos/$name-sheet.png"
+        if driver_record_start "$_vid"; then
+            QA_TL_T0=${EPOCHREALTIME/./}; QA_TIMELINE="$RESULTS_DIR/videos/$name.timeline.tsv"
+        else _vid=""; fi
+    fi
     adapter_launch 15
     # Run it under a watchdog (a hung test must never leave the run in limbo).
     _run_test_guarded "$test_file" "$name"
+    # (the film ends with the test, not with the app closing)
+    [[ -n "$_vid" ]] && driver_record_stop
     # Trapped runtime errors leave the app running, so this is the only automatic
     # signal that something raised during the test.
     assert_no_crash_log "$name — no runtime errors trapped"
     adapter_quit
+    if [[ -n "$_vid" ]]; then
+        QA_TIMELINE=""
+        if [[ $FAIL -eq $fail_before ]]; then
+            rm -f "$_vid" "$RESULTS_DIR/videos/$name.timeline.tsv"
+        elif [[ -s "$_vid" ]]; then
+            "${QA_HARNESS_ROOT:-.}/bin/qa-video-sheet" "$_vid" "$RESULTS_DIR/videos/$name.timeline.tsv" "$RESULTS_DIR/videos/$name-sheet.png" >/dev/null 2>&1
+            log "${YELLOW}  ▶ flight recorder: videos/$name.mkv$([[ -s "$RESULTS_DIR/videos/$name-sheet.png" ]] && echo " + videos/$name-sheet.png (frames with the log line at each)")${RESET}"
+        fi
+    fi
     local _dur=$(( SECONDS - _t0 ))
     _record_duration "$name" "$_dur"
     # frame sync: the fixed waits this test did not sleep (qa_settle) - per test and run

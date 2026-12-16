@@ -319,3 +319,30 @@ driver_run_offscreen() {
             exec "$@"
         ' bash "$@"
 }
+
+# ── flight recorder (core/runner.sh: QA_VIDEO) ───────────────────────────────
+# driver_record_start OUT.mkv - film $DISPLAY at QA_VIDEO_FPS (5) until
+# driver_record_stop. x11grab + x264 ultrafast, a few % of a core; the runner keeps
+# the film only when the test fails. Returns 1 when it cannot (no ffmpeg / Wayland).
+_QA_REC_PID=""
+driver_record_start() {
+    command -v ffmpeg >/dev/null 2>&1 || return 1
+    [[ -n "${WAYLAND_DISPLAY:-}" && -z "${QA_IN_XVFB:-}" ]] && return 1
+    local size
+    size=$(xwininfo -root 2>/dev/null | awk '/Width:/ {w=$2} /Height:/ {h=$2} END {if (w && h) print w "x" h}')
+    [[ -n "$size" ]] || return 1
+    ffmpeg -nostdin -loglevel error -y -f x11grab -draw_mouse 1 -framerate "${QA_VIDEO_FPS:-5}" \
+        -video_size "$size" -i "${DISPLAY:-:0}" -c:v libx264 -preset ultrafast -crf "${QA_VIDEO_CRF:-30}" \
+        -pix_fmt yuv420p "$1" > /dev/null 2>&1 &
+    _QA_REC_PID=$!
+    return 0
+}
+driver_record_stop() {
+    [[ -n "$_QA_REC_PID" ]] || return 0
+    kill -INT "$_QA_REC_PID" 2>/dev/null   # ffmpeg ends the file cleanly on SIGINT
+    local i
+    for (( i = 0; i < 30; i++ )); do kill -0 "$_QA_REC_PID" 2>/dev/null || break; sleep 0.1; done
+    kill -KILL "$_QA_REC_PID" 2>/dev/null
+    wait "$_QA_REC_PID" 2>/dev/null
+    _QA_REC_PID=""
+}
