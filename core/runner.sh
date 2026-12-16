@@ -109,8 +109,11 @@ assert_no_crash_log() {
     # to, so it runs FIRST.
     if declare -F adapter_console_log >/dev/null; then
         local clog; clog="$(adapter_console_log 2>/dev/null || echo "")"
-        if [[ -n "$clog" && -f "$clog" ]] && grep -qiE 'Runtime error|Memory region out of range|Subscript out of range' "$clog"; then
-            local hit; hit=$(grep -iE 'Runtime error|Memory region out of range|Subscript out of range' "$clog" | head -1)
+        # -a: a stray byte in the app's output made grep call the log binary, and the
+        # report read "Binary file ... matches" instead of the error (thinkpad, 2026-12-16);
+        # the line after it too (QB64-PE prints "Line N (in FILE)", then the message)
+        if [[ -n "$clog" && -f "$clog" ]] && grep -aqiE 'Runtime error|Memory region out of range|Subscript out of range' "$clog"; then
+            local hit; hit=$(grep -aiE -A1 'Runtime error|Memory region out of range|Subscript out of range' "$clog" | head -2 | tr -cd '[:print:]\t\n' | tr '\n' ' ')
             fail "$label — app printed a runtime error: ${hit}"
             return
         fi
