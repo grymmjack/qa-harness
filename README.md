@@ -120,6 +120,8 @@ had no delay counting (a tooltip about to show). The adapter points
 - The launch waits for 10+ frames with a settled streak instead of looking at
   pixels, and under Xvfb skips the window-manager waits.
 - Off: `QA_SYNC=0` for a run, `# QA-SYNC: off` in a test's header.
+- A picture that animates never settles: `QA_SNAP_NOW=1 snap_region ...` captures at once
+  (burst checks of an animation - no settle wait, no aliasing with its loop).
 
 ### `# QA-OS:` - a test for some systems only
 
