@@ -92,8 +92,10 @@ snap_region() {
 
     _qa_focus
     # let the app finish the frame: settled (qa_settle - the frame record), 1 s at
-    # most; a real desktop's compositor shows it a frame or two later
-    qa_settle 1 || true
+    # most; a real desktop's compositor shows it a frame or two later.
+    # QA_SNAP_NOW=1: no wait - for a picture that animates (it never settles) and
+    # a test that wants frames close together (QA_SNAP_NOW=1 snap_region ...)
+    [[ -n "${QA_SNAP_NOW:-}" ]] || qa_settle 1 || true
     [[ -z "${QA_IN_XVFB:-}" ]] && sleep 0.1
 
     # the region alone when the driver can (and no -where dump wants the window)
