@@ -54,5 +54,33 @@ QA_SYNC_FILE=""; SLEPT=(); qa_frames 2 0.3
 SLEPT=(); qa_settle 0.5
 [[ "${SLEPT[*]}" == "0.5" ]] && ok "qa_settle sleeps its cap" || bad "qa_settle slept '${SLEPT[*]}'"
 
+echo "qa_settle waits until the app has counted the input (a fake app writes the record)"
+if [[ -z "${EPOCHREALTIME:-}" ]] || ! command -v python3 >/dev/null; then echo "  (no EPOCHREALTIME / python3: skipped)"; else
+    T=$(mktemp -d); QA_SYNC_FILE="$T/sync"; BUMP="$T/bump"
+    # frames every 20 ms, always settled; its input count is 5 until $BUMP appears
+    python3 - "$QA_SYNC_FILE" "$BUMP" <<'PY' &
+import os, struct, sys, time
+f, bump = sys.argv[1], sys.argv[2]
+n = 100
+for _ in range(400):
+    n += 1
+    open(f + ".t", "wb").write(struct.pack("<4I", n, 6 if os.path.exists(bump) else 5, n, 1)); os.replace(f + ".t", f)
+    time.sleep(0.02)
+PY
+    FAKE=$!
+    until [[ -s "$QA_SYNC_FILE" ]]; do command sleep 0.02; done
+    ms() { echo $(( ($(_qa_now_us) - $1) / 1000 )); }
+    _QA_INPUT_MARK=""; t=$(_qa_now_us); qa_settle 1.0; r=$?; e=$(ms "$t")
+    (( r == 0 && e < 500 )) && ok "no input sent: settled at once (${e} ms)" || bad "no input: rc $r after ${e} ms"
+    _QA_INPUT_MARK=""; _qa_input_mark; t=$(_qa_now_us); qa_settle 0.4; r=$?; e=$(ms "$t")
+    (( r == 1 && e >= 380 )) && ok "a key the app never counted: not settled before the cap (${e} ms)" || bad "unseen input: rc $r after ${e} ms"
+    [[ -z "$_QA_INPUT_MARK" ]] && ok "... and the mark is cleared at the cap" || bad "mark left: '$_QA_INPUT_MARK'"
+    _qa_input_mark; ( command sleep 0.25; : > "$BUMP" ) & t=$(_qa_now_us); qa_settle 2.0; r=$?; e=$(ms "$t")
+    (( r == 0 && e >= 200 && e < 1500 )) && ok "settled once the app counted it (${e} ms, the count moved at 250)" || bad "seen input: rc $r after ${e} ms"
+    _QA_INPUT_MARK="999999 6"; t=$(_qa_now_us); qa_settle 1.0; r=$?; e=$(ms "$t")
+    (( r == 0 && e < 500 )) && ok "a mark from an earlier app instance (frames went back) is ignored (${e} ms)" || bad "old mark: rc $r after ${e} ms"
+    kill "$FAKE" 2>/dev/null; wait "$FAKE" 2>/dev/null; rm -rf "$T"; QA_SYNC_FILE=""
+fi
+
 echo "$P passed, $F failed"
 (( F == 0 ))

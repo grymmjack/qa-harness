@@ -38,6 +38,7 @@ click() {
     _qa_press_gap "$ax" "$ay" "$btn"
     driver_input_move "$ax" "$ay"
     sleep 0.08
+    _qa_input_mark
     driver_input_button down "$btn"
     _qa_press_note "$ax" "$ay" "$btn"
     sleep 0.05
@@ -65,6 +66,7 @@ double_click() {
     # six separate calls put the clicks ~0.45s apart and it saw two single clicks)
     # A small move first wakes an idle app (DRAW drops to 15 fps when idle), then
     # two quick clicks ~130ms apart, each held long enough for a frame to see it.
+    _qa_input_mark
     driver_input_seq move $(( ax + 1 )) "$ay" sleep 80 \
                      down 1 sleep 60 up 1 sleep 70 down 1 sleep 60 up 1
     _qa_press_note "$ax" "$ay" 1
@@ -82,6 +84,7 @@ drag() {
     driver_input_move "$ax1" "$ay1"
     sleep 0.1
     # Atomic press+motion so DRAW registers a real drag-start (see driver note).
+    _qa_input_mark
     driver_input_button_move down "$btn" $(( ax1 + 1 )) "$ay1"
     _qa_press_note "$ax1" "$ay1" "$btn"
     # the press must be seen on its own frame before the pointer moves on: an
@@ -119,6 +122,7 @@ mouse_down() {
     _qa_press_gap "$ax" "$ay" "$btn"
     driver_input_move "$ax" "$ay"
     sleep 0.06
+    _qa_input_mark
     driver_input_button_move down "$btn" $(( ax + 1 )) "$ay"
     _qa_press_note "$ax" "$ay" "$btn"
     sleep 0.15   # its own frame before any motion (see drag)
@@ -134,12 +138,12 @@ mouse_up() {
 scroll_up() {
     local ax ay; read -r ax ay <<< "$(adapter_to_screen "$1" "$2")"
     _qa_pre_input; driver_input_move "$ax" "$ay"; sleep 0.05
-    driver_input_scroll up 1; sleep 0.05
+    _qa_input_mark; driver_input_scroll up 1; sleep 0.05
 }
 scroll_down() {
     local ax ay; read -r ax ay <<< "$(adapter_to_screen "$1" "$2")"
     _qa_pre_input; driver_input_move "$ax" "$ay"; sleep 0.05
-    driver_input_scroll down 1; sleep 0.05
+    _qa_input_mark; driver_input_scroll down 1; sleep 0.05
 }
 
 # with_mods "ctrl+shift" <gesture> [args…] — hold the named modifier keys DOWN,
@@ -178,6 +182,7 @@ ctrl_scroll_down()  { with_mods ctrl  scroll_down "$@"; }
 # type text (printable chars only)
 type_text() {
     _qa_pre_input
+    _qa_input_mark
     driver_input_type "$1"
     sleep 0.1
 }
@@ -189,6 +194,7 @@ key() {
     if [[ "$*" == *+* ]]; then _qa_pre_input; else _qa_pre_input_quick; fi
     dbg "key $*"
     local combo
+    _qa_input_mark
     for combo in "$@"; do
         driver_input_key "$combo"
     done
@@ -225,6 +231,19 @@ _qa_us() {   # seconds ("0.35", "2") -> microseconds
 }
 _qa_sync_read() { od -An -tu4 -N16 "$QA_SYNC_FILE" 2>/dev/null; }
 _qa_now_us() { local t=${EPOCHREALTIME//[.,]/}; echo "$t"; }
+# _qa_input_mark - just before a key / button / wheel the app counts as input: note
+# its input-frame count. The next qa_settle is not done until that count has moved
+# (the app has SEEN the input): under load the X server handed DRAW a Ctrl+N late,
+# DRAW was idle - "settled" - 79 ms after the key, and a poll of 10 short waits
+# gave up before the dialog opened (system-rules, 2026-12-16). Hovers are left out:
+# a move to where the pointer already is may give the app no event at all.
+_QA_INPUT_MARK=""
+_qa_input_mark() {
+    if [[ "${QA_SYNC:-1}" == 0 || "${QA_SYNC_OFF:-0}" == 1 || -z "${QA_SYNC_FILE:-}" || ! -s "$QA_SYNC_FILE" ]]; then return 0; fi
+    local f i; read -r f i _ <<< "$(_qa_sync_read)"
+    [[ -z "${_QA_INPUT_MARK:-}" && -n "$i" ]] && _QA_INPUT_MARK="$f $i"   # (several before a settle: the first counts)
+    return 0
+}
 QA_SYNC_SAVED_US=0   # this test: time the synced waits did not sleep (reported by the runner)
 qa_settle() {
     local cap=$1
@@ -232,19 +251,23 @@ qa_settle() {
           || -z "${EPOCHREALTIME:-}" || ! -s "$QA_SYNC_FILE" ]]; then
         sleep "$cap"; return 1
     fi
-    local f0 f s t0 capus now
+    local f0 f i s t0 capus now mf need
+    read -r mf need <<< "${_QA_INPUT_MARK:-}"
     t0=$(_qa_now_us); capus=$(_qa_us "$cap")
     read -r f0 _ <<< "$(_qa_sync_read)"
-    [[ -z "$f0" ]] && { sleep "$cap"; return 1; }
+    [[ -z "$f0" ]] && { _QA_INPUT_MARK=""; sleep "$cap"; return 1; }
+    [[ -n "$need" ]] && (( f0 < mf )) && need=""   # a new app instance since the mark (its counts restart)
     while :; do
         command sleep 0.02
-        read -r f _ s _ <<< "$(_qa_sync_read)"
+        read -r f i s _ <<< "$(_qa_sync_read)"
         now=$(_qa_now_us)
-        if [[ -n "$f" ]] && (( f - f0 >= 4 && s >= 3 )); then
+        # settled, and (after an input) the app has counted it
+        if [[ -n "$f" ]] && (( f - f0 >= 4 && s >= 3 )) && [[ -z "$need" || "${i:-0}" -gt "$need" ]]; then
             (( capus > now - t0 )) && QA_SYNC_SAVED_US=$(( QA_SYNC_SAVED_US + capus - (now - t0) ))
+            _QA_INPUT_MARK=""
             return 0
         fi
-        (( now - t0 >= capus )) && return 1
+        (( now - t0 >= capus )) && { _QA_INPUT_MARK=""; return 1; }
     done
 }
 
