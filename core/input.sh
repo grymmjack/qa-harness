@@ -342,3 +342,16 @@ raw_seq()      { driver_input_seq "$@"; }              # atomic: move X Y | down
 native_path() {
     if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi
 }
+
+# qa_fsize FILE / qa_mtime FILE — its size in bytes / modification time (epoch s), empty
+# if it is missing. `stat -c` is GNU only: macOS's /usr/bin/stat reads -f as its format
+# flag and GNU's -f as "file system" (2026-12-16: anim-ansimation-export on the Mac got
+# a file-system report for a file size). Git Bash's stat is GNU.
+qa_fsize() {
+    [[ -e "$1" ]] || return 0
+    if [[ "$(uname -s)" == Darwin ]]; then /usr/bin/stat -f %z "$1"; else stat -c %s "$1"; fi
+}
+qa_mtime() {
+    [[ -e "$1" ]] || return 0
+    if [[ "$(uname -s)" == Darwin ]]; then /usr/bin/stat -f %m "$1"; else stat -c %Y "$1"; fi
+}
