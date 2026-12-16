@@ -557,6 +557,10 @@ adapter_pre_launch() {
         # nor a forward-slash path: use the fixture's .cmd twin, backslashed.
         if [[ "${QA_OS:-}" == Windows && "$kv" == *_COMMAND=*.sh ]]; then
             local v=${kv#*=}; v=${v%.sh}.cmd; kv="${kv%%=*}=${v//\//\\}"
+        # [Windows] a POSIX path (/tmp/draw-qa-seasons) is Git Bash's: DRAW would read
+        # it as C:\tmp\..., not the folder the test filled - give DRAW the real one
+        elif [[ "${QA_OS:-}" == Windows && "${kv#*=}" == /* ]]; then
+            kv="${kv%%=*}=$(native_path "${kv#*=}")"
         fi
         DRAW_TEST_OPTIONS+=" --option $kv"
     done
