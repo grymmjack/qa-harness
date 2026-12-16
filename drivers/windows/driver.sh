@@ -42,7 +42,13 @@ driver_input_button_move() {
     esac
 }
 driver_input_key()      { "$QA_IO" key "$1"; }
-driver_input_type()     { "$QA_IO" type "$1"; }
+# Git Bash rewrites an argument it takes for a path before qa-io.exe sees it: typed
+# text "(/" reached the app as "(C:/Program Files/Git/..." (textmode-art's Alt+X
+# check read "C):"). Text that IS an absolute path (/tmp/x.png into a file dialog)
+# keeps the rewrite - the app wants the Windows path; any other text goes as is.
+driver_input_type()     {
+    if [[ "$1" == /* ]]; then "$QA_IO" type "$1"; else MSYS_NO_PATHCONV=1 "$QA_IO" type "$1"; fi
+}
 driver_input_scroll()   { "$QA_IO" scroll "$1" "${2:-1}"; }
 driver_input_key_hold() {
     case "$1" in
