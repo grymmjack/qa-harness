@@ -641,13 +641,16 @@ draw_launch() {
         sleep 0.5
     fi
     # No WM: nothing waited above, and the window can still be QB64-PE's first
-    # 640x400 one - wait (up to 5 s) for DRAW to size it as the model says
+    # 640x400 one, or not mapped yet (0x0) - wait for DRAW to size it as the model
+    # says: 15 s at most (a busy machine - 6 parallel workers - took over 5 s and the
+    # geometry check then refused a 0x0 window, 2026-12-16)
     if (( nowm )); then
-        local gx gy gw gh gn=0
-        while (( gn < 100 )); do
+        local gx gy gw gh gn=0 gt0=$SECONDS
+        while (( SECONDS - gt0 < 15 )); do
             read -r gx gy gw gh <<< "$(driver_window_bounds "$DRAW_WID")"
             (( ${gw:-0} >= VIEWPORT_W * DISPLAY_SCALE - 4 && ${gh:-0} >= VIEWPORT_H * DISPLAY_SCALE - 4 )) && break
-            sleep 0.05; gn=$(( gn + 1 ))
+            kill -0 "$DRAW_PID" 2>/dev/null || break
+            sleep 0.05
         done
         # ... and stops moving (DRAW places it once sized): the same spot twice
         local px="" py=""
