@@ -130,6 +130,10 @@ OVERRIDES
     # backing x backing physical pixels, so DISPLAY_SCALE 1 on Retina gives the
     # same 2 physical px per viewport px as everywhere else
     (( QA_BACKING > 1 && 2 % QA_BACKING == 0 )) && echo "DISPLAY_SCALE=$(( 2 / QA_BACKING ))"
+    # QA_PIN_DISPLAY_SCALE=N: run DRAW at that DISPLAY_SCALE (the viewport stays
+    # 958x514, the window is N x that) - QA_PIN_DISPLAY_SCALE=1 on Linux gives DRAW
+    # the scales a Retina Mac run has, to reproduce its failures here
+    [[ "${QA_PIN_DISPLAY_SCALE:-}" =~ ^[1-4]$ ]] && echo "DISPLAY_SCALE=$QA_PIN_DISPLAY_SCALE"
     return 0
 }
 
@@ -225,6 +229,23 @@ _num_or() {
 # QB64-PE with #786 (2026-10-10): before it, windows opened shrunk by the monitor
 # content scale and the geometry check fails.
 DISPLAY_SCALE=$(( $(_num_or "$(_cfg DISPLAY_SCALE)" 1) * QA_BACKING ))   # physical px per viewport px
+QA_DRAW_DS=$(_num_or "$(_cfg DISPLAY_SCALE)" 1)                     # DRAW's own (what its panel scales are relative to)
+
+# `# QA-DISPLAY-SCALE: 2` in a test's header: its expected sizes are DRAW's at that
+# DISPLAY_SCALE - a panel's Scale is relative to it (1x is half of Auto at 2, Auto
+# itself at 1) and the TOOLBAR_SCALE pin sizes the floating panels (Color Mixer,
+# ACP, Pen ...) over it, so they come out twice as big at 1. A Retina Mac run pins
+# DISPLAY_SCALE 1 (the window is sized in points, see _qa_cfg_overrides): there such
+# a test is skipped with the reason instead of failing (~40 tests failed every Mac
+# run on this, 2026-12-16). The runner asks through adapter_skip_reason.
+adapter_skip_reason() {
+    local want
+    want=$(sed -n '2,40{ s/^#[[:space:]]*QA-DISPLAY-SCALE:[[:space:]]*\([0-9][0-9]*\).*/\1/p; }' "$1" | head -1)
+    [[ -z "$want" || "$want" == "$QA_DRAW_DS" ]] && return 0
+    local why="QA_PIN_DISPLAY_SCALE"
+    (( QA_BACKING > 1 )) && why="Retina: the window is sized in points - until QB64-PE #789, native pixel density"
+    echo "QA-DISPLAY-SCALE: written for DRAW at DISPLAY_SCALE $want - this run pins $QA_DRAW_DS ($why)"
+}
 
 # Window decoration height — detected after window creation (always 0 here; see
 # driver_detect_decoration_height). Override with DECORATION_H=22.

@@ -297,6 +297,8 @@ run_test_file() {
     local skip_reason
     skip_reason=$(sed -n '2,5{ s/^# SKIP: *//p; }' "$test_file" | head -1)
     [[ -z "$skip_reason" ]] && skip_reason=$(_os_skip_reason "$test_file")
+    # the adapter's own rules (DRAW: a test written for one DISPLAY_SCALE)
+    if [[ -z "$skip_reason" ]] && declare -F adapter_skip_reason >/dev/null; then skip_reason=$(adapter_skip_reason "$test_file"); fi
     if [[ -n "$skip_reason" ]]; then
         skip "$name — $skip_reason"
         log "  ${YELLOW}  Run manually: bin/qa --adapter <adapter> $TESTS_DIR/$name.sh${RESET}"

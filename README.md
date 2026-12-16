@@ -161,6 +161,16 @@ but. The runner skips it elsewhere (SKIP with the reason), so a test that cannot
 work on a platform (a screen too small, a missing input path) says so in the
 test instead of a known-failures line.
 
+An adapter can add its own rules: when it declares `adapter_skip_reason
+TEST_FILE`, the runner calls it after the QA-OS check, and anything it prints
+is the skip reason. The DRAW adapter uses it for `# QA-DISPLAY-SCALE: 2` - a
+test whose expected sizes are DRAW's at that DISPLAY_SCALE. A Retina Mac run
+pins DISPLAY_SCALE 1 (the window is sized in points), where a panel's 1x Scale
+is its Auto and the floating panels come out twice as big, so such a test is
+skipped there. `QA_PIN_DISPLAY_SCALE=1` runs DRAW at DISPLAY_SCALE 1 on Linux
+(the viewport is the same, the window 1x) - that reproduces a Mac run's scales
+without the Mac.
+
 ### `# QA-LAUNCH: self` - a test that starts the app itself
 
 The runner starts a fresh app before every test. A test that starts its own (its

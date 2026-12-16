@@ -379,14 +379,20 @@ def cmd_test(a):
 
 def cmd_flaky(a):
     db = connect()
-    q = """SELECT u.os, r.test, COUNT(*) n, SUM(r.result = 'fail') f FROM results r JOIN runs u ON u.id = r.run_id
-           WHERE r.result IN ('pass', 'fail') {} GROUP BY u.os, r.test HAVING n >= ? AND f > 0 AND f < n
-           ORDER BY u.os, 1.0 * f / n DESC, n DESC"""
+    # --last N: each test's latest N results only - a test that failed for a week
+    # before its fix is not flaky now (the whole history kept it on the list forever)
+    q = """SELECT os, test, COUNT(*) n, SUM(result = 'fail') f FROM (
+             SELECT u.os os, r.test test, r.result result,
+                    ROW_NUMBER() OVER (PARTITION BY u.os, r.test ORDER BY u.started DESC) k
+             FROM results r JOIN runs u ON u.id = r.run_id
+             WHERE r.result IN ('pass', 'fail') {})
+           WHERE k <= ? GROUP BY os, test HAVING n >= ? AND f > 0 AND f < n
+           ORDER BY os, 1.0 * f / n DESC, n DESC"""
     args = []
     where = ""
     if a.os:
         where = "AND u.os = ?"; args.append(a.os)
-    args.append(a.min)
+    args += [a.last if a.last and a.last > 0 else 1 << 30, a.min]
     cur = None
     for r in db.execute(q.format(where), args).fetchall():
         if r["os"] != cur:
@@ -447,7 +453,7 @@ def main():
     s = sub.add_parser("new"); s.add_argument("--host"); s.add_argument("--min-tests", type=int, default=20)
     s.set_defaults(fn=cmd_new)
     s = sub.add_parser("test"); s.add_argument("name"); s.add_argument("-n", type=int, default=12); s.set_defaults(fn=cmd_test)
-    s = sub.add_parser("flaky"); s.add_argument("--os"); s.add_argument("--min", type=int, default=3); s.set_defaults(fn=cmd_flaky)
+    s = sub.add_parser("flaky"); s.add_argument("--os"); s.add_argument("--min", type=int, default=3); s.add_argument("--last", type=int, default=0, help="judge each test on its latest N results (0 = all)"); s.set_defaults(fn=cmd_flaky)
     s = sub.add_parser("durations"); s.add_argument("--os"); s.set_defaults(fn=cmd_durations)
     s = sub.add_parser("trend"); s.add_argument("--host"); s.add_argument("-n", type=int, default=30)
     s.add_argument("--min-tests", type=int, default=20); s.set_defaults(fn=cmd_trend)
