@@ -173,6 +173,12 @@ plain start + quit - per binary, config and options, caches it in the results fo
 and copies it in. And a test never relaunches the app at its end "for the next
 test": the next test gets its own.
 
+### The harness's own tests
+
+`bash tests/unit.sh` - no app, no display: the input timing rules (the press gap,
+clock words, `qa_frames` / `qa_settle` without a sync record) against stubbed
+driver verbs and a recording `sleep`. Run it after touching `core/input.sh`.
+
 ### Profiling (`QA_PROFILE=1`, `bin/qa-profile`)
 
 `QA_PROFILE=1 bin/qa ...` times every harness function and every `sleep` into
