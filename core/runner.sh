@@ -257,6 +257,7 @@ _suffix_eta() {
 _os_skip_reason() {
     local line os want w hit=0 neg=0
     line=$(sed -n '2,40{ s/^#[[:space:]]*QA-OS:[[:space:]]*//p; }' "$1" | head -1)
+    line=${line%%#*}; line=${line%"${line##*[![:space:]]}"}   # (a comment after the systems)
     [[ -z "$line" ]] && return 0
     os=$(tr '[:upper:]' '[:lower:]' <<< "${QA_OS:-Linux}"); os=${os%% *}
     for w in $(tr '[:upper:],' '[:lower:] ' <<< "$line"); do
