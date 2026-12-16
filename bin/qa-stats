@@ -394,6 +394,25 @@ def cmd_flaky(a):
         print(f"  {100 * r['f'] / r['n']:5.0f}%  {r['f']:>3}/{r['n']:<4} {r['test']}")
 
 
+def cmd_durations(a):
+    """test <TAB> median seconds of its last 10 timed runs on this OS (the runner's ETA
+    falls back on these when its own durations.tsv has none - a fresh results folder,
+    a farm host, a --jobs worker)."""
+    db = connect()
+    os_name = a.os or this_os()
+    rows = db.execute(
+        """SELECT r.test, r.secs FROM results r JOIN runs u ON u.id = r.run_id
+           WHERE u.os = ? AND r.secs > 0 ORDER BY u.started DESC""", (os_name,)).fetchall()
+    seen: dict = {}
+    for t, secs in rows:
+        v = seen.setdefault(t, [])
+        if len(v) < 10:
+            v.append(secs)
+    for t in sorted(seen):
+        v = sorted(seen[t])
+        print(f"{t}\t{v[len(v) // 2]}")
+
+
 def cmd_trend(a):
     db = connect()
     q, args = "SELECT * FROM runs WHERE tests >= ?", [a.min_tests]
@@ -429,6 +448,7 @@ def main():
     s.set_defaults(fn=cmd_new)
     s = sub.add_parser("test"); s.add_argument("name"); s.add_argument("-n", type=int, default=12); s.set_defaults(fn=cmd_test)
     s = sub.add_parser("flaky"); s.add_argument("--os"); s.add_argument("--min", type=int, default=3); s.set_defaults(fn=cmd_flaky)
+    s = sub.add_parser("durations"); s.add_argument("--os"); s.set_defaults(fn=cmd_durations)
     s = sub.add_parser("trend"); s.add_argument("--host"); s.add_argument("-n", type=int, default=30)
     s.add_argument("--min-tests", type=int, default=20); s.set_defaults(fn=cmd_trend)
     argv = sys.argv[1:]

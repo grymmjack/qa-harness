@@ -34,6 +34,11 @@ ADAPTER_APP_ROOT="$DRAW_ROOT"               # the checkout under test (bin/qa-da
 ADAPTER_TARGET_FILE="$DRAW_ROOT/.claude/qa-target.txt"
 
 WINDOW_TITLE="DRAW v"
+# No splash in any DRAW a run starts - including the ones a test starts itself
+# (batch exports, a second instance, CLI checks) on a scratch config whose
+# SPLASH_ENABLED is the factory 1: on mac / Windows they showed it on the real
+# screen (2026-12-16). A test that wants the splash: unset DRAW_NO_SPLASH there.
+export DRAW_NO_SPLASH=1
 DRAW_PID=""
 DRAW_WID=""
 # app state a test can change (a relaunch) - handed back from the watchdog's
@@ -466,6 +471,14 @@ open_effect() {
 adapter_pre_launch() {
     local test_file=$1
     DRAW_TEST_OPTIONS=""
+    # QA_COV_DIR: a coverage build (DRAW DEV/qa/cov-build.sh) appends the ids of the
+    # blocks it ran to $QBCOV_FILE - every DRAW of this test, the ones it starts
+    # itself too (exported)
+    if [[ -n "${QA_COV_DIR:-}" ]]; then
+        mkdir -p "$QA_COV_DIR"
+        export QBCOV_FILE="$QA_COV_DIR/$(basename "$test_file" .sh).ids"
+        : > "$QBCOV_FILE"
+    fi
     [[ -f "$test_file" ]] || return 0
     local line kv
     line=$(grep -m1 -E '^[[:space:]]*#[[:space:]]*QA-OPTIONS:' "$test_file" 2>/dev/null)
@@ -777,3 +790,27 @@ adapter_crashlog_dir() { echo "$HOME/Desktop/DRAW-log/DRAW-crash-logs"; }
 # which ARE emitted even when no report file is written (e.g. render-loop crashes
 # like the wand-drag "Memory region out of range" #300). Empty until first launch.
 adapter_console_log() { echo "${DRAW_CONSOLE_LOG:-}"; }
+
+# ── --jobs N: what keeps N DRAWs apart (core/parallel.sh) ────────────────────
+# Most of a test's files sit in the checkout: the QA config (QA/DRAW.qa.cfg), the
+# state dump (QA/.dock-dump.txt, 480 tests), fixtures, workspaces dirs, files
+# DRAW writes beside its assets. Worker I runs from its own copy, kept between
+# runs (~/.cache/qa-harness/par/draw/wI; rsync copies only what changed), with a
+# copy of the user's DRAW data folder and its own TMPDIR (the console log).
+adapter_par_worker() {
+    local i=$1 dir=$2 sb
+    sb="${QA_PAR_SANDBOX:-${XDG_CACHE_HOME:-$HOME/.cache}/qa-harness/par/draw}/w$i"
+    mkdir -p "$sb" "$dir/data"
+    rsync -a --delete \
+        --exclude=.git --exclude=/.claude --exclude=/PLANS --exclude=/docs \
+        --exclude='/*.run' --exclude='/*.exe' --exclude='/*.pdf' --exclude='/*.log' \
+        --exclude=/QA/results --exclude='/QA/.dock-dump*' \
+        "$DRAW_ROOT/" "$sb/" >&2
+    # the binary too: DRAW resolves relative paths (DOCK_DUMP=QA/..., ./ASSETS) against
+    # its own folder, so one run from the checkout wrote every worker's dump there
+    rsync -a "$DRAW_BIN" "$sb/" >&2
+    [[ -d "$QA_USER_DATA_DIR" ]] && cp -a "$QA_USER_DATA_DIR" "$dir/data/DRAW"
+    echo "DRAW_ROOT=$sb"
+    echo "DRAW_BIN=$sb/${DRAW_BIN##*/}"
+    echo "XDG_DATA_HOME=$dir/data"
+}

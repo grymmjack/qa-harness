@@ -14,6 +14,8 @@
 [[ -f "${QA_HARNESS_ROOT:-.}/core/input.sh"  ]] && source "${QA_HARNESS_ROOT}/core/input.sh"
 # shellcheck source=/dev/null
 [[ -f "${QA_HARNESS_ROOT:-.}/core/profile.sh" ]] && source "${QA_HARNESS_ROOT}/core/profile.sh"
+# shellcheck source=/dev/null
+[[ -f "${QA_HARNESS_ROOT:-.}/core/parallel.sh" ]] && source "${QA_HARNESS_ROOT}/core/parallel.sh"
 
 # ── output locations (kept inside the toolkit) ───────────────────────────────
 RESULTS_DIR="${QA_RESULTS_DIR:-${QA_HARNESS_ROOT:-.}/results}"
@@ -133,7 +135,17 @@ _record_result() {
     printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$notes" >> "$RESULTS_TSV"
 }
 
-# _eta_for NAME [DEFAULT] → estimated seconds (median of the last ~10 runs).
+# _eta_for NAME [DEFAULT] → estimated seconds (median of the last ~10 runs: this
+# results folder's durations.tsv, else the qa-stats ledger's for this OS).
+_LEDGER_DUR=""
+_ledger_durations() {   # once per run: the ledger's medians -> a file _eta_for reads
+    [[ -n "$_LEDGER_DUR" ]] && return 0
+    _LEDGER_DUR="$RESULTS_DIR/.ledger-durations.tsv"
+    local py; py=$(command -v python3 || command -v python) || { : > "$_LEDGER_DUR"; return 0; }
+    [[ "$py" == *WindowsApps* ]] && { : > "$_LEDGER_DUR"; return 0; }
+    mkdir -p "$RESULTS_DIR"
+    "$py" "${QA_HARNESS_ROOT:-.}/bin/qa-stats" durations > "$_LEDGER_DUR" 2>/dev/null || : > "$_LEDGER_DUR"
+}
 _eta_for() {
     local name=$1 def=${2:-20} med=""
     if [[ -f "$DURATIONS_FILE" ]]; then
@@ -146,6 +158,10 @@ _eta_for() {
                 for (i=0;i<m;i++) for (j=i+1;j<m;j++) if (v[j]+0<v[i]+0){t=v[i];v[i]=v[j];v[j]=t}
                 print (m%2) ? v[int(m/2)] : int((v[int(m/2)-1]+v[int(m/2)])/2)
             }' "$DURATIONS_FILE")
+    fi
+    if [[ -z "$med" ]]; then
+        _ledger_durations
+        med=$(awk -F'\t' -v n="$name" '$1==n {print $2; exit}' "$_LEDGER_DUR" 2>/dev/null)
     fi
     [[ -n "$med" ]] && echo "$med" || echo "$def"
 }
@@ -186,6 +202,7 @@ _status_meta_init() {
 # Remember this results dir in ${XDG_CACHE_HOME:-~/.cache}/qa-harness/results-dirs
 # (one absolute path per line) - how bin/qa-dash finds every run, live or past.
 _register_results_dir() {
+    [[ -n "${QA_WORKER:-}" ]] && return 0   # a --jobs worker: its parent's run is the one shown
     local reg="${XDG_CACHE_HOME:-$HOME/.cache}/qa-harness/results-dirs" d
     d=$(cd "$RESULTS_DIR" 2>/dev/null && pwd) || return 0
     mkdir -p "${reg%/*}" 2>/dev/null || return 0
@@ -225,6 +242,24 @@ _suffix_eta() {
 }
 
 # ── test runner ───────────────────────────────────────────────────────────────
+# `# QA-OS: linux macos` (runs only there) or `# QA-OS: !windows` (everywhere but):
+# a test written for one OS's behaviour (a key only one keyboard layer sends, a
+# driver gap, a native dialog) is SKIPPED elsewhere with the reason, instead of
+# failing there and being listed in known-failures. Names: linux, macos, windows.
+_os_skip_reason() {
+    local line os want w hit=0 neg=0
+    line=$(sed -n '2,40{ s/^#[[:space:]]*QA-OS:[[:space:]]*//p; }' "$1" | head -1)
+    [[ -z "$line" ]] && return 0
+    os=$(tr '[:upper:]' '[:lower:]' <<< "${QA_OS:-Linux}"); os=${os%% *}
+    for w in $(tr '[:upper:],' '[:lower:] ' <<< "$line"); do
+        [[ "$w" == "#"* ]] && break
+        if [[ "$w" == !* ]]; then neg=1; [[ "${w#!}" == "$os" ]] && hit=1
+        else [[ "$w" == "$os" ]] && hit=1; fi
+    done
+    if (( neg )); then (( hit )) && echo "QA-OS: not on ${QA_OS:-Linux} ($line)"
+    else (( hit )) || echo "QA-OS: ${line} only"; fi
+}
+
 run_test_file() {
     local test_file=$1
     local name; name=$(basename "$test_file" .sh)
@@ -252,6 +287,7 @@ run_test_file() {
     # Check for SKIP marker: first non-shebang comment starting with "# SKIP:"
     local skip_reason
     skip_reason=$(sed -n '2,5{ s/^# SKIP: *//p; }' "$test_file" | head -1)
+    [[ -z "$skip_reason" ]] && skip_reason=$(_os_skip_reason "$test_file")
     if [[ -n "$skip_reason" ]]; then
         skip "$name — $skip_reason"
         log "  ${YELLOW}  Run manually: bin/qa --adapter <adapter> $TESTS_DIR/$name.sh${RESET}"
@@ -520,9 +556,12 @@ qa_main() {
     local -a QA_ARGS=("$@")
 
     # Parse flags
-    local _want_mode=0 arg
+    local _want_mode=0 _want_jobs=0 arg
     for arg in "$@"; do
         if [[ $_want_mode -eq 1 ]]; then MODE="$arg"; _want_mode=0; continue; fi
+        if [[ $_want_jobs -eq 1 ]]; then JOBS="$arg"; _want_jobs=0; continue; fi
+        [[ "$arg" == "--jobs" || "$arg" == "-j" ]] && { _want_jobs=1; continue; }
+        [[ "$arg" == --jobs=* ]]         && JOBS="${arg#--jobs=}"
         [[ "$arg" == "--keep-open" ]]    && KEEP_OPEN=1
         [[ "$arg" == "--fail-fast" ]]    && FAIL_FAST=1
         [[ "$arg" == "--verbose" ]]      && VERBOSE=1
@@ -592,9 +631,16 @@ qa_main() {
         EFFECTIVE_MODE=onscreen
     fi
 
+    # --jobs N: N workers, each under its own Xvfb - only offscreen (one real desktop)
+    [[ "$JOBS" =~ ^[0-9]+$ ]] || JOBS=1
+    if (( JOBS > 1 )) && [[ "$EFFECTIVE_MODE" != offscreen || -n "${QA_WORKER:-}" ]]; then
+        [[ -z "${QA_WORKER:-}" ]] && warn "--jobs needs an offscreen run - running one at a time"
+        JOBS=1
+    fi
     # Re-run under Xvfb for a truly invisible run (skip for --eta: a dry-run
-    # estimate never launches anything). WAYLAND_DISPLAY is unset by the driver.
-    if [[ "$EFFECTIVE_MODE" == offscreen && -z "${QA_IN_XVFB:-}" && $ETA -eq 0 ]]; then
+    # estimate never launches anything; skip for --jobs: the workers each start one).
+    # WAYLAND_DISPLAY is unset by the driver.
+    if [[ "$EFFECTIVE_MODE" == offscreen && -z "${QA_IN_XVFB:-}" && $ETA -eq 0 && $JOBS -le 1 ]]; then
         echo "» Offscreen: launching under Xvfb — nothing appears on your screen." >&2
         export QA_IN_XVFB=1
         driver_run_offscreen "${QA_SELF:-$0}" \
@@ -627,7 +673,10 @@ qa_main() {
 
     # Collect test files (skip flags)
     local -a TEST_FILES=() _NOT_FOUND=()
+    local _skip_val=0
     for arg in "$@"; do
+        if (( _skip_val )); then _skip_val=0; continue; fi
+        [[ "$arg" == "--jobs" || "$arg" == "-j" ]] && { _skip_val=1; continue; }   # (its value is no file)
         [[ "$arg" == --* ]] && continue
         # a bare --mode VALUE token (offscreen/onscreen/ask) is not a file, so the
         # -f guard below naturally skips it.
@@ -643,13 +692,14 @@ qa_main() {
         log "Name the files one argument each (zsh: \${=VAR} or a literal array), or none for the whole suite."
         QA_ABORT_REASON="no such test file"; exit 2
     fi
-    if [[ ${#TEST_FILES[@]} -eq 0 ]]; then
+    if [[ ${#TEST_FILES[@]} -eq 0 && -z "${QA_QUEUE:-}" ]]; then
         for f in "$TESTS_DIR"/*.sh; do
             [[ -f "$f" ]] && TEST_FILES+=("$f")
         done
     fi
 
     # ── ETA: estimate this run from per-test duration history ────────────────
+    _ledger_durations   # (here, not in _eta_for's $(...): a subshell would redo it each test)
     local _ETA_TOTAL=0 _ETA_ROWS="" _nm _e f
     _TEST_ETA=()   # per-test seconds, parallel to TEST_FILES (0 = cached-skip)
     for f in "${TEST_FILES[@]}"; do
@@ -672,6 +722,7 @@ qa_main() {
         [[ $ETA -eq 1 || $VERBOSE -eq 1 ]] && printf '%s' "$_ETA_ROWS"
     fi
     [[ $ETA -eq 1 ]] && exit 0
+    (( JOBS > 1 )) && qa_par_run "${TEST_FILES[@]}"   # (exits)
 
     # Onscreen runs drive the REAL mouse & keyboard — warn (with ETA) first.
     if [[ "$EFFECTIVE_MODE" == onscreen && -z "${QA_IN_XVFB:-}" ]]; then
@@ -696,6 +747,20 @@ qa_main() {
     _register_results_dir
     [[ "${QA_PROFILE:-0}" == 1 ]] && { qa_profile_install; log " Profile: every helper timed -> $RESULTS_DIR/profile/ (bin/qa-profile)"; }
     _write_status starting 0 "$_TOTAL" "-" 0 "$_ETA_TOTAL"
+    local _qn
+    # a --jobs worker takes its tests from the shared queue, one at a time
+    if [[ -n "${QA_QUEUE:-}" ]]; then
+        TEST_FILES=(); _TOTAL=$(wc -l < "$QA_QUEUE"); LAST_TEST_FILE=""
+        while _qn=$(_qa_queue_pop); [[ -n "$_qn" ]]; do
+            [[ -f "$TESTS_DIR/$_qn.sh" ]] || { _record_result "$_qn" fail 0 "worker $QA_WORKER: no such test file in $TESTS_DIR"; continue; }
+            KEEP_OPEN=0
+            _write_status running $(( _i + 1 )) "$_TOTAL" "$_qn" $(( SECONDS - RUN_T0 )) 0
+            run_test_file "$TESTS_DIR/$_qn.sh"
+            _i=$(( _i + 1 ))
+            if declare -F adapter_after_test >/dev/null; then adapter_after_test; fi
+            sleep 0.5
+        done
+    fi
     for f in "${TEST_FILES[@]}"; do
         if [[ "$f" == "$LAST_TEST_FILE" ]]; then KEEP_OPEN=$ORIG_KEEP_OPEN; else KEEP_OPEN=0; fi
         _name=$(basename "$f" .sh)
