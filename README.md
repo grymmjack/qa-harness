@@ -101,6 +101,13 @@ checkout + binary per worker). Each run takes its own *lane* (a lock in
 `~/.cache/qa-harness/par/lanes`), so two parallel runs at once never share those
 copies. Workers run at `nice 5` with `LP_NUM_THREADS=2` (Mesa's software GL).
 
+When the run ends with 1-15 failed tests, those run once more, one at a time on
+one worker (`retry/` in the run folder). N apps at once slow each other's frames
+and timer-based behaviour (a double-click window, key repeat) fails under that
+load: a test that passes alone becomes a pass noted `flaky under load (passed
+alone): <first failure>`, listed with `~` and in `par/flaky-under-load.txt`; one
+that fails again stays failed. `QA_RETRY=0` turns it off, `QA_RETRY_MAX` (15) caps it.
+
 ### Frame sync - waits that end when the app has settled
 
 An app can write a frame record: a file it rewrites at the end of every frame
@@ -122,6 +129,18 @@ had no delay counting (a tooltip about to show). The adapter points
 - Off: `QA_SYNC=0` for a run, `# QA-SYNC: off` in a test's header.
 - A picture that animates never settles: `QA_SNAP_NOW=1 snap_region ...` captures at once
   (burst checks of an animation - no settle wait, no aliasing with its loop).
+- Presses are held apart: a click / drag / mouse_down on the spot of the last press
+  (same button, 6 px) within `QA_DBLCLICK_GAP` (0.4 s) waits out the rest - synced
+  waits end in ~75 ms, and a click then a drag from the same cell read as a
+  double-click. `pause` is a clock word: a test pausing on purpose (a recording's
+  timing) gets the real time.
+- `qa_frames N CAP` - for the steps of a gesture (a drag's moves): returns once the
+  app has run N more frames (it has taken the input sent before), CAP at most, without
+  waiting for the app's reaction to settle.
+- The app must count as not settled while something on the clock is about to change
+  it - DRAW: a tooltip / help card about to show, a resize snap, a stand-in drop file
+  not read yet (polled every 0.2 s: a wait settled first, the test moved the pointer
+  and the drop landed there).
 
 ### Flight recorder - a film of every failed test
 
@@ -142,11 +161,25 @@ but. The runner skips it elsewhere (SKIP with the reason), so a test that cannot
 work on a platform (a screen too small, a missing input path) says so in the
 test instead of a known-failures line.
 
+### `# QA-LAUNCH: self` - a test that starts the app itself
+
+The runner starts a fresh app before every test. A test that starts its own (its
+own arguments, files it makes first) says `# QA-LAUNCH: self` and the runner skips
+that launch - it would only be quit again (a launch + quit each, ~200 of DRAW's
+tests). An adapter can define `adapter_self_launch` to give such a test the start it
+had before: DRAW writes its config when it quits, and tests had always started from
+that written config (dock tests depend on it), so the DRAW adapter makes it once - a
+plain start + quit - per binary, config and options, caches it in the results folder
+and copies it in. And a test never relaunches the app at its end "for the next
+test": the next test gets its own.
+
 ### Profiling (`QA_PROFILE=1`, `bin/qa-profile`)
 
 `QA_PROFILE=1 bin/qa ...` times every harness function and every `sleep` into
 `$RESULTS_DIR/profile/<test>.tsv`; `bin/qa-profile DIR [--tests]` reports the
-phases, the sleeps by caller and the helpers by their own time.
+phases, the sleeps by caller and the helpers by their own time. `QA_TIMELINE_KEEP=1` keeps a passing
+test's timeline (`videos/<test>.timeline.tsv`, ms per log line) - the gaps show
+where its time goes.
 
 ## Watching runs (`bin/qa-dash`)
 

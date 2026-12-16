@@ -156,8 +156,9 @@ qa_par_run() {   # qa_par_run TEST_FILE...  (exits)
     _par_merge "$RESULTS_TSV"
     n_done=$(wc -l < "$RESULTS_TSV")
     _par_checks
-    local t_pass t_fail; t_pass=$(grep -c $'\tpass\t' "$RESULTS_TSV"); t_fail=$(grep -c $'\tfail\t' "$RESULTS_TSV")
     local left; left=$(wc -l < "$QA_QUEUE")
+    (( left == 0 )) && _par_retry
+    local t_pass t_fail; t_pass=$(grep -c $'\tpass\t' "$RESULTS_TSV"); t_fail=$(grep -c $'\tfail\t' "$RESULTS_TSV")
     if (( left > 0 )); then
         QA_ABORT_REASON="workers ended with $left tests still queued"
         _write_status running "$n_done" "$n_total" "-" $(( SECONDS - t0 )) 0
@@ -175,6 +176,52 @@ qa_par_run() {   # qa_par_run TEST_FILE...  (exits)
     log "═══════════════════════════════════════════════════"
     _qa_stats_ingest
     exit $(( t_fail > 0 ))
+}
+
+# _par_retry - the tests that failed, once more, one at a time on one worker: N apps
+# at once slow each other's frames, and timer-based behaviour (a double-click window,
+# key repeat, a drag threshold) fails under that load. One that passes alone is a load
+# flake - its row becomes a pass noted "flaky under load: <first failure>" and the run
+# lists it apart; one that fails again stays failed. QA_RETRY=0: off; at most
+# QA_RETRY_MAX (15) failures - more is not load.
+_par_retry() {
+    [[ "${QA_RETRY:-1}" == 0 ]] && return 0
+    local -a failed=(); local nm
+    while IFS=$'\t' read -r nm r _; do [[ "$r" == fail ]] && failed+=("$nm"); done < "$RESULTS_TSV"
+    (( ${#failed[@]} == 0 || ${#failed[@]} > ${QA_RETRY_MAX:-15} )) && return 0
+    local rdir="$PAR_ROOT/retry" i line
+    rm -rf "$rdir"; mkdir -p "$rdir/tmp"
+    printf '%s\n' "${failed[@]}" > "$QA_QUEUE"
+    log ""
+    log " Retry: ${#failed[@]} failed test(s) again, alone (a pass = flaky under load)"
+    _write_status running "$n_total" "$n_total" "retry: ${failed[*]}" $(( SECONDS - t0 )) 0
+    local -a env_=("QA_WORKER=r" "QA_QUEUE=$QA_QUEUE" "QA_RESULTS_DIR=$rdir" "QA_STATS=0" "TMPDIR=$rdir/tmp" "QA_JOBS=1"
+                   "LP_NUM_THREADS=${QA_LP_THREADS:-2}")
+    if declare -F adapter_par_worker >/dev/null; then
+        while IFS= read -r line; do [[ "$line" == *=* ]] && env_+=("$line"); done < <(adapter_par_worker 1 "$rdir")
+    fi
+    env -u QA_IN_XVFB "${env_[@]}" "$QA_SELF" --adapter "$QA_ADAPTER_ARG" --driver "$QA_DRIVER_ARG" \
+        --rerun-passed --offscreen ${DRAW_EXTRA_ARGS:+--developer} > "$rdir/worker.out" 2>&1 < /dev/null &
+    PAR_PIDS="$!"
+    wait "$!" 2>/dev/null
+    for f in "$rdir"/run-*.log; do [[ -f "$f" ]] && { echo "──── retry (alone) ────"; sed 's/\x1b\[[0-9;]*m//g' "$f"; }; done >> "$LOG_FILE"
+    cat "$rdir"/run-*.tsv > "$rdir/again.tsv" 2>/dev/null
+    : > "$RESULTS_TSV.new"
+    local again
+    while IFS=$'\t' read -r nm r secs note; do
+        again=""
+        [[ "$r" == fail ]] && again=$(awk -F'\t' -v n="$nm" '$1 == n { r = $2 } END { print r }' "$rdir/again.tsv")
+        if [[ "$again" == pass ]]; then
+            printf '%s\tpass\t%s\t%s\n' "$nm" "$secs" "flaky under load (passed alone): $note" >> "$RESULTS_TSV.new"
+            log "${YELLOW}   ~ $nm: failed with ${JOBS} workers, passed alone - ${note:0:120}${RESET}"
+            echo "$nm" >> "$PASSED_CACHE"
+            echo "$nm" >> "$PAR_ROOT/flaky-under-load.txt"
+        else
+            printf '%s\t%s\t%s\t%s\n' "$nm" "$r" "$secs" "$note" >> "$RESULTS_TSV.new"
+        fi
+    done < "$RESULTS_TSV"
+    mv -f "$RESULTS_TSV.new" "$RESULTS_TSV"   # (no _par_merge after this: it would read the first results again)
+    return 0
 }
 
 _qa_par_abort() {

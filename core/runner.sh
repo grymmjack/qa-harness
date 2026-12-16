@@ -330,7 +330,15 @@ run_test_file() {
             QA_TL_T0=${EPOCHREALTIME/./}; QA_TIMELINE="$RESULTS_DIR/videos/$name.timeline.tsv"
         else _vid=""; fi
     fi
-    adapter_launch 15
+    # `# QA-LAUNCH: self` - the test starts the app itself (its own arguments,
+    # files it makes first): no launch here for it to quit straight away
+    # (QA_SELF_LAUNCH=0: ignore the header - the A/B check that a test starts the same)
+    if [[ "${QA_SELF_LAUNCH:-1}" != 0 ]] && grep -qiE '^[[:space:]]*#[[:space:]]*QA-LAUNCH:[[:space:]]*self' "$test_file" 2>/dev/null; then
+        dbg "QA-LAUNCH: self - $name starts the app itself"
+        if declare -F adapter_self_launch >/dev/null; then adapter_self_launch; fi
+    else
+        adapter_launch 15
+    fi
     # Run it under a watchdog (a hung test must never leave the run in limbo).
     _run_test_guarded "$test_file" "$name"
     # (the film ends with the test, not with the app closing)
@@ -342,7 +350,8 @@ run_test_file() {
     if [[ -n "$_vid" ]]; then
         QA_TIMELINE=""
         if [[ $FAIL -eq $fail_before ]]; then
-            rm -f "$_vid" "$RESULTS_DIR/videos/$name.timeline.tsv"
+            rm -f "$_vid"   # QA_TIMELINE_KEEP=1: keep a pass's timeline (where did the time go?)
+            [[ "${QA_TIMELINE_KEEP:-0}" == 1 ]] || rm -f "$RESULTS_DIR/videos/$name.timeline.tsv"
         elif [[ -s "$_vid" ]]; then
             "${QA_HARNESS_ROOT:-.}/bin/qa-video-sheet" "$_vid" "$RESULTS_DIR/videos/$name.timeline.tsv" "$RESULTS_DIR/videos/$name-sheet.png" >/dev/null 2>&1
             log "${YELLOW}  ▶ flight recorder: videos/$name.mkv$([[ -s "$RESULTS_DIR/videos/$name-sheet.png" ]] && echo " + videos/$name-sheet.png (frames with the log line at each)")${RESET}"

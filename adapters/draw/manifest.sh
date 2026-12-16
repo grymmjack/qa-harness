@@ -709,6 +709,25 @@ _launch_settled() {
 }
 adapter_launch() { draw_launch "$@"; }
 
+# adapter_self_launch - before a `# QA-LAUNCH: self` test (the runner skips its
+# launch): the config such a test always started from. DRAW writes its config when
+# it quits (the preview window's place, the dock tree, ...), so the old start -
+# the runner's DRAW, quit straight away by the test - left that written config,
+# and dock tests depend on it (dock-display-scale-live failed without). A plain
+# start + quit from the pinned config is the same every time: do it once per
+# binary + config + options and copy the result in.
+adapter_self_launch() {
+    local key f bt
+    bt=$(stat -c %Y "$DRAW_BIN" 2>/dev/null || stat -f %m "$DRAW_BIN" 2>/dev/null)
+    key=$( { cksum < "$QA_CFG"; echo "$DRAW_TEST_OPTIONS" | sed 's/--option WORKSPACES_DIR=[^ ]*//'; echo "$bt"; } | cksum | cut -d' ' -f1)
+    f="$RESULTS_DIR/.qa-cfg-primed-$key"
+    if [[ -s "$f" ]]; then cp "$f" "$QA_CFG"; dbg "self launch: primed config (cached)"; return 0; fi
+    info "QA-LAUNCH: self - priming the config (a plain start + quit, once per binary + options)"
+    draw_launch 15 && draw_quit
+    draw_settle
+    cp "$QA_CFG" "$f"
+}
+
 # _wait_painted SECS - until DRAW's client area shows real content (more than a
 # handful of colours) and holds still. On a slower Linux host (2026-10-09)
 # the first snapshot of a test caught the window before its first frames were

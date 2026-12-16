@@ -6,6 +6,27 @@
 # click/drag SEQUENCES (the SDL2-safe 1px-drag) live here; the primitives and the
 # key-chord logic live in the driver. Ported from DRAW/QA/draw-qa.sh.
 
+# A press on the spot of the last one (same button, within 6 px) inside the app's
+# double-click time reads as a double-click. Fixed waits kept presses far apart;
+# frame-synced waits end in ~75 ms, so a click and then a drag from the same cell
+# became a double-click (swatches-drag, 2026-12-16). _qa_press_gap waits out what is
+# left of QA_DBLCLICK_GAP (default 0.4 s; DRAW's window is 0.3 s) - double_click()
+# itself is one atomic sequence and is not held apart.
+QA_DBLCLICK_GAP=${QA_DBLCLICK_GAP:-0.4}
+_QA_LAST_PRESS=""   # "us x y button"
+_qa_press_gap() { # SCREEN_X SCREEN_Y BUTTON
+    [[ -z "${EPOCHREALTIME:-}" || -z "$_QA_LAST_PRESS" ]] && return 0
+    local t x y b now left dx dy
+    read -r t x y b <<< "$_QA_LAST_PRESS"
+    [[ "$b" == "$3" ]] || return 0
+    dx=$(( $1 - x )); dy=$(( $2 - y )); (( dx < 0 )) && dx=$(( -dx )); (( dy < 0 )) && dy=$(( -dy ))
+    (( dx <= 6 && dy <= 6 )) || return 0
+    now=$(_qa_now_us); left=$(( $(_qa_us "$QA_DBLCLICK_GAP") - (now - t) ))
+    (( left > 0 )) && sleep "$(printf '0.%06d' "$left")"
+    return 0
+}
+_qa_press_note() { [[ -n "${EPOCHREALTIME:-}" ]] && _QA_LAST_PRESS="$(_qa_now_us) $1 $2 $3"; return 0; }
+
 # click X Y [button=1] — logical coords.
 # Implemented as a 1px drag (down → move 1px → up) because SDL2 reliably processes
 # XTEST pointer events that include motion.
@@ -14,9 +35,11 @@ click() {
     _qa_pre_input
     read -r ax ay <<< "$(adapter_to_screen "$x" "$y")"
     dbg "click vp=($x,$y) abs=($ax,$ay) btn=$btn"
+    _qa_press_gap "$ax" "$ay" "$btn"
     driver_input_move "$ax" "$ay"
     sleep 0.08
     driver_input_button down "$btn"
+    _qa_press_note "$ax" "$ay" "$btn"
     sleep 0.05
     driver_input_move $(( ax + 1 )) "$ay"
     sleep 0.05
@@ -44,6 +67,7 @@ double_click() {
     # two quick clicks ~130ms apart, each held long enough for a frame to see it.
     driver_input_seq move $(( ax + 1 )) "$ay" sleep 80 \
                      down 1 sleep 60 up 1 sleep 70 down 1 sleep 60 up 1
+    _qa_press_note "$ax" "$ay" 1
     sleep 0.1
 }
 
@@ -54,10 +78,12 @@ drag() {
     read -r ax1 ay1 <<< "$(adapter_to_screen "$x1" "$y1")"
     read -r ax2 ay2 <<< "$(adapter_to_screen "$x2" "$y2")"
     dbg "drag vp=($x1,$y1)→($x2,$y2) abs=($ax1,$ay1)→($ax2,$ay2) btn=$btn"
+    _qa_press_gap "$ax1" "$ay1" "$btn"
     driver_input_move "$ax1" "$ay1"
     sleep 0.1
     # Atomic press+motion so DRAW registers a real drag-start (see driver note).
     driver_input_button_move down "$btn" $(( ax1 + 1 )) "$ay1"
+    _qa_press_note "$ax1" "$ay1" "$btn"
     # the press must be seen on its own frame before the pointer moves on: an
     # idle app polls slowly (DRAW: 15 fps, ~66ms) and a press + jump read in one
     # frame starts the stroke at the END point (a dot, not a line)
@@ -90,9 +116,11 @@ mouse_down() {
     _qa_pre_input
     read -r ax ay <<< "$(adapter_to_screen "$x" "$y")"
     dbg "mouse_down vp=($x,$y) abs=($ax,$ay) btn=$btn"
+    _qa_press_gap "$ax" "$ay" "$btn"
     driver_input_move "$ax" "$ay"
     sleep 0.06
     driver_input_button_move down "$btn" $(( ax + 1 )) "$ay"
+    _qa_press_note "$ax" "$ay" "$btn"
     sleep 0.15   # its own frame before any motion (see drag)
 }
 mouse_up() {
@@ -220,11 +248,37 @@ qa_settle() {
     done
 }
 
+# qa_frames N CAP - returns 0 once the app has run N more frames (each frame takes
+# the input already queued, so after a move / press 2 frames = the app has seen it),
+# else 1 after CAP seconds; without frame sync it sleeps CAP. For the steps of a
+# gesture, where qa_settle would wait out the app's reaction to every step.
+qa_frames() {
+    local n=$1 cap=$2
+    if [[ "${QA_SYNC:-1}" == 0 || "${QA_SYNC_OFF:-0}" == 1 || -z "${QA_SYNC_FILE:-}" \
+          || -z "${EPOCHREALTIME:-}" || ! -s "$QA_SYNC_FILE" ]]; then
+        sleep "$cap"; return 1
+    fi
+    local f0 f t0 capus now
+    t0=$(_qa_now_us); capus=$(_qa_us "$cap")
+    read -r f0 _ <<< "$(_qa_sync_read)"
+    [[ -z "$f0" ]] && { sleep "$cap"; return 1; }
+    while :; do
+        command sleep 0.01
+        read -r f _ <<< "$(_qa_sync_read)"
+        now=$(_qa_now_us)
+        if [[ -n "$f" ]] && (( f - f0 >= n )); then
+            (( capus > now - t0 )) && QA_SYNC_SAVED_US=$(( QA_SYNC_SAVED_US + capus - (now - t0) ))
+            return 0
+        fi
+        (( now - t0 >= capus )) && return 1
+    done
+}
+
 # wait_for SECS [MSG] - let the app react. Synced (qa_settle: ends once the app has
 # settled, SECS at most) unless MSG names something that runs on the clock - a
 # tooltip / hover delay, a key repeat, a blink, playback, a timer, a background
 # job - which no frame state can tell is over. wait_real always sleeps SECS.
-QA_SYNC_CLOCK_RE='tooltip|hover|delay|repeat|blink|double|play|anim|autosave|timer|music|sound|hold|fade|splash|compile|code|job|run|tick|second|idle|flash|cycl|march|thumb|preview|watch|poll|heartbeat|instance|clip|record|take|loop|async|background|browse|scan|font|thread|shell|launch|start|quit|exit|crash'
+QA_SYNC_CLOCK_RE='pause|tooltip|hover|delay|repeat|blink|double|play|anim|autosave|timer|music|sound|hold|fade|splash|compile|code|job|run|tick|second|idle|flash|cycl|march|thumb|preview|watch|poll|heartbeat|instance|clip|record|take|loop|async|background|browse|scan|font|thread|shell|launch|start|quit|exit|crash'
 wait_for() {
     local secs=$1 msg=${2:-"settling..."} lc
     lc=$(printf '%s' "$msg" | tr '[:upper:]' '[:lower:]')
