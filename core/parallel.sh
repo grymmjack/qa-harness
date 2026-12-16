@@ -63,6 +63,21 @@ _par_current() {   # "w1 name · w2 name ..." from the workers' status files
     printf '%s' "${out:--}"
 }
 
+# _par_busy_cores NCPU - cores busy over the next second (/proc/stat: user nice system
+# irq softirq steal of the total), rounded; the 1-minute load average without /proc/stat
+_par_busy_cores() {
+    local a b
+    if [[ -r /proc/stat ]]; then
+        a=$(awk '/^cpu /{b = $2+$3+$4+$7+$8+$9; print b, b+$5+$6}' /proc/stat)
+        command sleep 1
+        b=$(awk '/^cpu /{b = $2+$3+$4+$7+$8+$9; print b, b+$5+$6}' /proc/stat)
+        awk -v a="$a" -v b="$b" -v n="$1" 'BEGIN { split(a, x, " "); split(b, y, " ")
+            t = y[2] - x[2]; printf "%d", (t > 0 ? (y[1] - x[1]) / t * n : 0) + 0.5 }'
+    else
+        awk '{printf "%d", $1 + 0.5}' /proc/loadavg 2>/dev/null || echo 0
+    fi
+}
+
 qa_par_run() {   # qa_par_run TEST_FILE...  (exits)
     local -a files=("$@") pids=()
     local f nm i wdir n_total n_done p f_ n_fail line t0=$SECONDS
@@ -99,13 +114,16 @@ qa_par_run() {   # qa_par_run TEST_FILE...  (exits)
     # window, a drag threshold) starts to fail: 2026-12-16, load 30 on 16 cores,
     # the same tests failed alike with and without frame sync. Fewer workers then
     # (QA_JOBS_FORCE=1 keeps N).
+    # Busy cores NOW (/proc/stat over 1 s), not the load average: that lags by minutes,
+    # and a run started right after another one read the last run's load 15, got 1
+    # worker of 6 and took 70 min instead of ~15 (2026-12-16).
     local ncpu load free cap
     ncpu=$(nproc 2>/dev/null || echo 4)
-    load=$(awk '{printf "%d", $1 + 0.5}' /proc/loadavg 2>/dev/null || echo 0)
+    load=$(_par_busy_cores "$ncpu")
     free=$(( ncpu - load )); (( free < 2 )) && free=2
     cap=$(( free / ${QA_CORES_PER_JOB:-2} )); (( cap < 1 )) && cap=1
     if (( JOBS > cap )) && [[ "${QA_JOBS_FORCE:-0}" != 1 ]]; then
-        log " Parallel: $JOBS workers asked, $cap fit ($ncpu cores, load $load, ~${QA_CORES_PER_JOB:-2} a worker) - running $cap (QA_JOBS_FORCE=1 for $JOBS)"
+        log " Parallel: $JOBS workers asked, $cap fit ($ncpu cores, $load busy, ~${QA_CORES_PER_JOB:-2} a worker) - running $cap (QA_JOBS_FORCE=1 for $JOBS)"
         JOBS=$cap
         (( JOBS > n_total )) && JOBS=$n_total
     fi
