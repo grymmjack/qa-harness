@@ -309,6 +309,7 @@ run_test_file() {
     QA_SYNC_OFF=0
     grep -qiE '^[[:space:]]*#[[:space:]]*QA-SYNC:[[:space:]]*off' "$test_file" 2>/dev/null && QA_SYNC_OFF=1
     _crash_snapshot
+    QA_SYNC_SAVED_US=0
     adapter_launch 15
     # Run it under a watchdog (a hung test must never leave the run in limbo).
     _run_test_guarded "$test_file" "$name"
@@ -318,7 +319,10 @@ run_test_file() {
     adapter_quit
     local _dur=$(( SECONDS - _t0 ))
     _record_duration "$name" "$_dur"
-    log "${GREEN}  ► $name: done (${_dur}s)${RESET}"
+    # frame sync: the fixed waits this test did not sleep (qa_settle) - per test and run
+    local _sv=$(( ${QA_SYNC_SAVED_US:-0} / 1000000 ))
+    QA_SYNC_SAVED_TOTAL=$(( ${QA_SYNC_SAVED_TOTAL:-0} + _sv ))
+    log "${GREEN}  ► $name: done (${_dur}s$( (( _sv > 0 )) && echo ", frame sync saved ${_sv}s"))${RESET}"
 
     # Record in passed cache if no new failures
     if [[ $FAIL -eq $fail_before ]]; then
@@ -397,7 +401,7 @@ _qa_on_exit() {
 #   limit: `# QA-TIMEOUT: <seconds>` in the test's header, else $QA_TEST_TIMEOUT
 #   (default 600s - the slowest normal test takes ~4 min).
 QA_TEST_TIMEOUT=${QA_TEST_TIMEOUT:-600}
-_STATE_VARS="PASS FAIL SKIP LAST_FAIL_MSG SNAP_SEQ"
+_STATE_VARS="PASS FAIL SKIP LAST_FAIL_MSG SNAP_SEQ QA_SYNC_SAVED_US"
 
 _test_timeout_for() {
     local t
@@ -785,6 +789,7 @@ qa_main() {
     log ""
     log "═══════════════════════════════════════════════════"
     log " Results: ${GREEN}${PASS} passed${RESET}  ${RED}${FAIL} failed${RESET}  ${YELLOW}${SKIP} skipped${RESET}"
+    (( ${QA_SYNC_SAVED_TOTAL:-0} > 0 )) && log " Frame sync: ${QA_SYNC_SAVED_TOTAL}s of fixed waits not slept"
     log " Log → $LOG_FILE"
     [[ $CALIBRATE -eq 1 ]] && log " ${CYAN}Calibration frames → $CALIBRATE_DIR${RESET}"
     log "═══════════════════════════════════════════════════"

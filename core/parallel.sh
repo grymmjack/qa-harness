@@ -168,6 +168,9 @@ qa_par_run() {   # qa_par_run TEST_FILE...  (exits)
     log "═══════════════════════════════════════════════════"
     log " Results: ${GREEN}${t_pass} tests passed${RESET}  ${RED}${t_fail} failed${RESET}  (checks ✓ $PASS ✗ $FAIL)  in $(_fmt_secs $(( SECONDS - t0 ))) on $JOBS workers"
     grep $'\tfail\t' "$RESULTS_TSV" | cut -f1,4 | sed 's/^/   ✗ /' | while IFS= read -r l; do log "${RED}${l:0:200}${RESET}"; done
+    local saved
+    saved=$(cat "$PAR_ROOT"/w*/run-*.log 2>/dev/null | grep -oE 'frame sync saved [0-9]+s' | grep -oE '[0-9]+' | awk '{s += $1} END {print s + 0}')
+    (( saved > 0 )) && log " Frame sync: ${saved}s of fixed waits not slept (all workers)"
     log " Log → $LOG_FILE"
     log "═══════════════════════════════════════════════════"
     _qa_stats_ingest
