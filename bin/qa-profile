@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""qa-profile - where a QA run's time went (a run made with QA_PROFILE=1).
+
+    bin/qa-profile [RESULTS_DIR | PROFILE_DIR | FILE.tsv ...] [--tests] [--top N]
+
+Reads the per-test files core/profile.sh writes (results/profile/<test>.tsv) and
+prints, over every test read:
+
+  * PHASES   launch / test body / quit+cleanup, per test on average
+  * SLEEPS   fixed waits, by who slept (click, drag, wait_for, dk_settle, ...)
+  * HELPERS  exclusive time per wrapped function (its own work, sleeps and
+             wrapped calls inside it taken out), calls, ms a call
+  * BODY     time in the test body between helpers (its own greps, pythons,
+             library functions that are not wrapped)
+
+--tests adds one line per test (total, launch, sleeps, top helper).
+"""
+from __future__ import annotations
+
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+LAUNCH = {"adapter_launch", "draw_launch"}
+QUIT = {"adapter_quit", "draw_quit", "adapter_after_test"}
+
+
+def files_from(args: list) -> list:
+    out = []
+    for a in args or ["results"]:
+        p = Path(a)
+        if p.is_file():
+            out.append(p)
+        elif (p / "profile").is_dir():
+            out += sorted((p / "profile").glob("*.tsv"))
+        elif p.is_dir():
+            out += sorted(p.glob("*.tsv"))
+    return out
+
+
+WATCHDOG = "_run_test_guarded"   # its own sleeps are the watchdog loop, beside the test
+
+
+def read(f: Path) -> list:
+    recs = []
+    for ln in f.read_text(errors="replace").splitlines():
+        p = ln.split("\t")
+        if len(p) < 6:
+            continue
+        caller = p[5].removeprefix("__p_")
+        if p[0] == "sleep" and caller == WATCHDOG:
+            continue
+        try:
+            recs.append((p[0], float(p[1]), float(p[2]), int(p[3]), p[4], caller))
+        except ValueError:
+            pass
+    return recs
+
+
+def analyse(recs: list) -> dict:
+    """exclusive time per name: inclusive minus the wrapped calls nested inside it
+    (depth + 1, inside its interval - a $(...) child runs in another pid but still
+    inside the caller's interval) and minus sleeps it did itself."""
+    if not recs:
+        return {}
+    t0 = min(r[1] for r in recs)
+    t1 = max(r[2] for r in recs)
+    by_depth = defaultdict(list)
+    for r in recs:
+        if r[0] != "sleep":
+            by_depth[r[3]].append(r)
+    for v in by_depth.values():
+        v.sort(key=lambda r: r[1])
+    excl = defaultdict(float)
+    calls = defaultdict(int)
+    for r in recs:
+        if r[0] == "sleep":
+            continue
+        name, s, e, d = r[0], r[1], r[2], r[3]
+        inner = sum(c[2] - c[1] for c in by_depth.get(d + 1, []) if c[1] >= s and c[2] <= e)
+        inner += sum(z[2] - z[1] for z in recs if z[0] == "sleep" and z[5] == name and z[1] >= s and z[2] <= e)
+        excl[name] += max(0.0, (e - s) - inner)
+        calls[name] += 1
+    sleeps = defaultdict(float)
+    for r in recs:
+        if r[0] == "sleep":
+            sleeps[r[5]] += r[2] - r[1]
+    excl.pop(WATCHDOG, None); excl.pop("run_test_file", None)
+    launch = sum(r[2] - r[1] for r in recs if r[0] in LAUNCH and r[5] not in LAUNCH)
+    quit_ = sum(r[2] - r[1] for r in recs if r[0] in QUIT and r[5] not in QUIT)
+    guarded = sum(r[2] - r[1] for r in recs if r[0] == WATCHDOG)
+    # the test body's direct calls (helpers and sleeps called from the sourced file)
+    direct = sum(r[2] - r[1] for r in recs if r[5] == "source")
+    return {"total": t1 - t0, "launch": launch, "quit": quit_, "excl": excl, "calls": calls,
+            "sleeps": sleeps, "body": max(0.0, guarded - direct)}
+
+
+def fmt(s: float) -> str:
+    s = int(round(s))
+    return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
+
+
+def main(argv: list) -> int:
+    show_tests = "--tests" in argv
+    top_n = 15
+    if "--top" in argv:
+        top_n = int(argv[argv.index("--top") + 1])
+    args = [a for a in argv if not a.startswith("--") and not a.isdigit()]
+    files = files_from(args)
+    if not files:
+        print("qa-profile: no profile files (run with QA_PROFILE=1)", file=sys.stderr)
+        return 1
+    tot = defaultdict(float)
+    excl = defaultdict(float)
+    calls = defaultdict(int)
+    sleeps = defaultdict(float)
+    rows = []
+    for f in files:
+        a = analyse(read(f))
+        if not a:
+            continue
+        for k in ("total", "launch", "quit", "body"):
+            tot[k] += a[k]
+        for k, v in a["excl"].items():
+            excl[k] += v
+        for k, v in a["calls"].items():
+            calls[k] += v
+        for k, v in a["sleeps"].items():
+            sleeps[k] += v
+        ssum = sum(a["sleeps"].values())
+        tophelper = max(a["excl"].items(), key=lambda kv: kv[1], default=("-", 0))
+        rows.append((f.stem, a["total"], a["launch"], ssum, tophelper))
+    n = len(rows)
+    T = tot["total"] or 1
+    print(f"{n} tests, {fmt(tot['total'])} in all ({tot['total'] / max(n, 1):.1f} s a test)\n")
+    print("PHASES (share of all time)")
+    slp = sum(sleeps.values())
+    for lab, v in (("launch (start the app, wait for it to paint)", tot["launch"]),
+                   ("quit + cleanup", tot["quit"]),
+                   ("fixed sleeps (all callers, inside the above too)", slp),
+                   ("test body's own work between helpers", tot["body"])):
+        print(f"  {lab:46s} {fmt(v):>9s}  {100 * v / T:5.1f}%")
+    print("\nSLEEPS by who slept")
+    for k, v in sorted(sleeps.items(), key=lambda kv: -kv[1])[:top_n]:
+        print(f"  {k:30s} {fmt(v):>9s}  {100 * v / T:5.1f}%")
+    print("\nHELPERS by exclusive time (own work, sleeps + nested helpers taken out)")
+    for k, v in sorted(excl.items(), key=lambda kv: -kv[1])[:top_n]:
+        print(f"  {k:30s} {fmt(v):>9s}  {100 * v / T:5.1f}%   {calls[k]:6d} calls  {1000 * v / max(calls[k], 1):7.1f} ms a call")
+    if show_tests:
+        print("\nTESTS")
+        for name, t, l, s, (h, hv) in sorted(rows, key=lambda r: -r[1]):
+            print(f"  {name:40s} {fmt(t):>8s}  launch {l:5.1f}s  sleeps {s:6.1f}s  top {h} {hv:.1f}s")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

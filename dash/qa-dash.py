@@ -342,6 +342,37 @@ def verdict(name: str, hist: dict, this_tsv: str | None, known: dict) -> tuple[s
     return (f"flaky ({fails}/{len(past)} failed)", "yellow")
 
 
+LEDGER = Path(os.environ.get("QA_STATS_DB") or
+              Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "qa-harness" / "qa-stats.db")
+
+
+def ledger_verdict(name: str, os_name: str, before: float) -> tuple[str, str] | None:
+    """The same verdict from the qa-stats ledger (bin/qa-stats): that test's last 6 runs on
+    THIS OS before `before`. A farm host's own earlier runs live there (its results folder
+    is wiped at each start), and the dashboard's own history mixes every OS. None = no
+    ledger, or nothing on that OS yet."""
+    if not LEDGER.is_file():
+        return None
+    try:
+        import sqlite3
+        db = sqlite3.connect(f"file:{LEDGER}?mode=ro", uri=True, timeout=1)
+        past = [r[0] for r in db.execute(
+            """SELECT r.result FROM results r JOIN runs u ON u.id = r.run_id
+               WHERE r.test = ? AND u.os = ? AND u.started < ? AND r.result IN ('pass', 'fail')
+               ORDER BY u.started DESC LIMIT 6""", (name, os_name, int(before or time.time())))]
+        db.close()
+    except Exception:
+        return None
+    if not past:
+        return ("first run", "cyan")
+    fails = past.count("fail")
+    if fails == 0:
+        return ("NEW", "bold red")
+    if fails == len(past):
+        return (f"failed before too ({fails}/{len(past)})", "magenta")
+    return (f"flaky ({fails}/{len(past)} failed)", "yellow")
+
+
 def clock(epoch, secs: bool = False) -> str:
     """A time of day in ET, 12-hour ("2:35 PM")."""
     if not epoch:
@@ -655,7 +686,8 @@ def farm_panel(host: str, s: dict, hist: dict) -> Panel:
             ft.add_column(style="red", no_wrap=True); ft.add_column(no_wrap=True)
             ft.add_column(style="dim", overflow="ellipsis", no_wrap=True, ratio=1)
             for name, msg in lv["fails"][:8]:
-                lab, sty = verdict(name, hist, None, known)
+                lv_v = None if name in known else ledger_verdict(name, (s.get("os") or "Linux").split()[0], s.get("qa_started") or 0)
+                lab, sty = lv_v or verdict(name, hist, None, known)
                 ft.add_row(name, Text(lab, style=sty), msg)
             parts.append(ft)
         if lv.get("when"):

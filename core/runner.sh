@@ -12,6 +12,8 @@
 [[ -f "${QA_HARNESS_ROOT:-.}/core/assert.sh" ]] && source "${QA_HARNESS_ROOT}/core/assert.sh"
 # shellcheck source=/dev/null
 [[ -f "${QA_HARNESS_ROOT:-.}/core/input.sh"  ]] && source "${QA_HARNESS_ROOT}/core/input.sh"
+# shellcheck source=/dev/null
+[[ -f "${QA_HARNESS_ROOT:-.}/core/profile.sh" ]] && source "${QA_HARNESS_ROOT}/core/profile.sh"
 
 # ── output locations (kept inside the toolkit) ───────────────────────────────
 RESULTS_DIR="${QA_RESULTS_DIR:-${QA_HARNESS_ROOT:-.}/results}"
@@ -227,6 +229,7 @@ run_test_file() {
     local test_file=$1
     local name; name=$(basename "$test_file" .sh)
     CURRENT_TEST="$name"
+    [[ "${QA_PROFILE:-0}" == 1 ]] && qa_profile_begin "$name"
     LAST_FAIL_MSG=""
     SNAP_SEQ=0
     if [[ $DUMP_SNAPS -eq 1 ]]; then mkdir -p "$SNAP_DUMP_DIR"; rm -f "$SNAP_DUMP_DIR/${name}-"*.png 2>/dev/null; fi
@@ -691,6 +694,7 @@ qa_main() {
     mkdir -p "$RESULTS_DIR"
     for f in "${TEST_FILES[@]}"; do basename "$f" .sh; done > "$RESULTS_DIR/run-plan.txt"   # this run's tests, in order
     _register_results_dir
+    [[ "${QA_PROFILE:-0}" == 1 ]] && { qa_profile_install; log " Profile: every helper timed -> $RESULTS_DIR/profile/ (bin/qa-profile)"; }
     _write_status starting 0 "$_TOTAL" "-" 0 "$_ETA_TOTAL"
     for f in "${TEST_FILES[@]}"; do
         if [[ "$f" == "$LAST_TEST_FILE" ]]; then KEEP_OPEN=$ORIG_KEEP_OPEN; else KEEP_OPEN=0; fi
