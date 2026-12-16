@@ -626,7 +626,13 @@ draw_launch() {
     rm -f "$QA_SYNC_FILE"
     local sync_opt=""
     [[ "${QA_SYNC:-1}" != 0 ]] && sync_opt="--option QA_SYNC=$(native_path "$QA_SYNC_FILE")"
-    ( cd "$DRAW_ROOT" && QB64PE_NOPROMPT=y exec "$DRAW_BIN" --config "$QA_CFG" $DRAW_EXTRA_ARGS $DRAW_TEST_OPTIONS $sync_opt ) > "$DRAW_CONSOLE_LOG" 2>&1 &
+    # [Windows] DRAW's data folder is %APPDATA% there, not XDG_DATA_HOME (macOS
+    # DRAW takes the $IF LINUX path code and reads it): a test that moves the data
+    # folder with it (presets, palettes it writes) did not move it on Windows -
+    # DRAW_DATA_DIR (every OS) carries it for this launch, unless the test set it.
+    local qa_ddir=""
+    [[ "${QA_OS:-}" == Windows && -n "${XDG_DATA_HOME:-}" && -z "${DRAW_DATA_DIR:-}" ]] && qa_ddir=$(native_path "$XDG_DATA_HOME/DRAW")
+    ( cd "$DRAW_ROOT" && { [[ -z "$qa_ddir" ]] || export DRAW_DATA_DIR="$qa_ddir"; } && QB64PE_NOPROMPT=y exec "$DRAW_BIN" --config "$QA_CFG" $DRAW_EXTRA_ARGS $DRAW_TEST_OPTIONS $sync_opt ) > "$DRAW_CONSOLE_LOG" 2>&1 &
     DRAW_PID=$!
 
     info "Waiting for window (up to ${timeout}s) — PID=$DRAW_PID"
