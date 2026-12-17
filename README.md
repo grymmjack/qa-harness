@@ -285,6 +285,10 @@ Framework `csc`; Git Bash runs the core; a portable ImageMagick 7 lives in
   `C:\qa-runner` and starts it through a Scheduled Task (`/IT`, the desktop user),
   which runs it hidden in the console session. Everything it needs lives in
   `C:\qa-runner` because the desktop user can't read the SSH user's profile.
+- The QA monitor must run at **100% scaling**: QB64-PE opens a window at image size x
+  the monitor scale (150% made DRAW 1.5x too big; the geometry check refuses to run).
+  `qa-run --wait /c/qa-runner/bin/dpi.exe [PERCENT]` prints / sets each monitor's
+  scale live (DisplayConfig, as Windows Settings does; it stays set).
 - Coordinates are physical pixels (qa-io is per-monitor DPI-aware). Keys go out
   as scan codes: GLFW apps ignore virtual-key-only input.
 - MSYS pids are not Windows pids: the driver converts them (`ps -W`).
