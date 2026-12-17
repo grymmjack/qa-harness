@@ -169,6 +169,7 @@ qa_par_run() {   # qa_par_run TEST_FILE...  (exits)
         for f in "$wdir"/run-*.log; do [[ -f "$f" ]] && { echo "──── worker $i ────"; sed 's/\x1b\[[0-9;]*m//g' "$f"; }; done >> "$LOG_FILE"
         [[ -f "$wdir/durations.tsv" ]] && cat "$wdir/durations.tsv" >> "$DURATIONS_FILE"
         [[ -f "$wdir/passed.txt" ]] && cat "$wdir/passed.txt" >> "$PASSED_CACHE"
+        [[ -f "$wdir/never-settled.tsv" ]] && cat "$wdir/never-settled.tsv" >> "$RESULTS_DIR/never-settled.tsv"
         grep -h "TIMED OUT\|DIED part way\|RUN ABORTED" "$wdir"/run-*.log 2>/dev/null | sed "s/^/[w$i] /" >> "$PAR_ROOT/alerts.txt"
     done
     _par_merge "$RESULTS_TSV"
