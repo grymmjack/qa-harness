@@ -72,6 +72,20 @@ driver_input_seq()      { "$QA_IO" seq "$@"; }
 
 # ── capture: the main display, in pixels ─────────────────────────────────────
 driver_capture_full() { screencapture -x -m -t png "$1" 2>/dev/null && [[ -s "$1" ]]; }
+# driver_capture_rect OUT X Y W H (pixels) - that rectangle alone: snap_region's fast
+# path, instead of a full Retina screen PNG cropped twice by ImageMagick. screencapture
+# -R takes points; a rectangle off the point grid (an odd pixel on Retina) returns 1
+# and the core crops the full capture exactly.
+_QA_BSCALE=""
+driver_capture_rect() {
+    local out=$1 s
+    [[ -n "$_QA_BSCALE" ]] || _QA_BSCALE=$(driver_backing_scale)
+    s=${_QA_BSCALE:-1}
+    (( s > 0 && $2 % s == 0 && $3 % s == 0 && $4 % s == 0 && $5 % s == 0 )) || return 1
+    rm -f "$out"
+    screencapture -x -R "$(( $2 / s )),$(( $3 / s )),$(( $4 / s )),$(( $5 / s ))" -t png "$out" 2>/dev/null
+    [[ -s "$out" ]]
+}
 
 # ── windows ──────────────────────────────────────────────────────────────────
 driver_window_find()     { "$QA_IO" find "${1:-}" "$2" 2>/dev/null; }

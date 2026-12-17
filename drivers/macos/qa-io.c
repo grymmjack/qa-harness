@@ -428,7 +428,19 @@ static int cmd_activate(long wid) {
     typedef BOOL (*ActFn)(id, SEL, unsigned long);
     id ra = ((AppFn)objc_msgSend)((id)objc_getClass("NSRunningApplication"),
                                   sel_registerName("runningApplicationWithProcessIdentifier:"), (int)pid);
+    // Already the active app, and activated by us once before (this process): nothing
+    // to do. The adapter asks before most inputs - 78 x (activation + 80 ms) in
+    // dock-textbar, 9 of its 48 s. The FIRST activation of a process is always done in
+    // full (the no-mouseMoved fault above is about a freshly spawned app).
+    char sp[1024]; const char *h = getenv("HOME");
+    snprintf(sp, sizeof sp, "%s/.qa-runner/activated.pid", h ? h : "/tmp");
+    typedef BOOL (*IsFn)(id, SEL);
+    if (ra && ((IsFn)objc_msgSend)(ra, sel_registerName("isActive"))) {
+        long last = 0; FILE *f = fopen(sp, "r"); if (f) { if (fscanf(f, "%ld", &last) != 1) last = 0; fclose(f); }
+        if (last == pid) return 0;
+    }
     if (ra) ((ActFn)objc_msgSend)(ra, sel_registerName("activateWithOptions:"), 1UL | 2UL);  // all windows | ignoring other apps
+    { FILE *f = fopen(sp, "w"); if (f) { fprintf(f, "%ld\n", pid); fclose(f); } }
     AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
     AXUIElementSetAttributeValue(app, kAXFrontmostAttribute, kCFBooleanTrue);
     CFRelease(app);
@@ -529,7 +541,12 @@ static void io_log(const char *fmt, ...) {
 }
 static void on_signal(int sig) { io_log("serve: killed by signal %d", sig); signal(sig, SIG_DFL); raise(sig); }
 
-// -1 = no server (run locally), else the server's exit code
+// -1 = no server (run locally), else the server's exit code.
+// The request is length-prefixed: a uint32 byte count, then the arguments, each
+// NUL-terminated. The server used to read until EOF (the client's shutdown) - on
+// macOS that EOF was now and then lost when the client shut down before the server
+// had accepted, and both sides waited for the 60 s timeout: 6 of dock-textbar's
+// 400 inputs, 6 of its 7 minutes (2026-12-17).
 static int forward(int argc, char **argv) {
     struct sockaddr_un a; if (!sock_addr(&a)) return -1;
     int fd = socket(AF_UNIX, SOCK_STREAM, 0); if (fd < 0) return -1;
@@ -541,11 +558,25 @@ static int forward(int argc, char **argv) {
         }
         return -1;
     }
-    struct timeval tv = { 60, 0 }; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    for (int i = 1; i < argc; i++) { size_t n = strlen(argv[i]) + 1; if (write(fd, argv[i], n) != (ssize_t)n) { close(fd); return 2; } }
-    shutdown(fd, SHUT_WR);
-    unsigned char rc = 2; if (read(fd, &rc, 1) != 1) rc = 2;
+    static char req[65536]; uint32_t len = 0; long waitMs = 0;
+    for (int i = 1; i < argc; i++) {
+        size_t n = strlen(argv[i]) + 1;
+        if (len + n > sizeof req) { close(fd); return 2; }
+        memcpy(req + len, argv[i], n); len += (uint32_t)n;
+        if (i > 1 && !strcmp(argv[i - 1], "sleep")) waitMs += atol(argv[i]);   // a seq's own sleeps
+    }
+    // the reply comes once the input is posted: 10 s is plenty, plus a seq's sleeps
+    struct timeval tv = { 10 + waitMs / 1000, 0 }; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    if (write(fd, &len, 4) != 4 || write(fd, req, len) != (ssize_t)len) { close(fd); return 2; }
+    unsigned char rc = 2;
+    if (read(fd, &rc, 1) != 1) { io_log("client %s: no reply from the server - rc 2", argv[1]); rc = 2; }
     close(fd); return rc;
+}
+// read exactly n bytes (a timeout or EOF first: 0)
+static int read_all(int fd, void *p, size_t n) {
+    size_t got = 0; ssize_t r;
+    while (got < n && (r = read(fd, (char *)p + got, n - got)) > 0) got += (size_t)r;
+    return got == n;
 }
 static int serve(void) {
     struct sockaddr_un a; if (!sock_addr(&a)) { fprintf(stderr, "qa-io: socket path too long\n"); return 2; }
@@ -560,8 +591,13 @@ static int serve(void) {
     static char buf[65536];
     for (;;) {
         int c = accept(s, NULL, NULL); if (c < 0) continue;
-        size_t len = 0; ssize_t r;
-        while (len < sizeof buf - 1 && (r = read(c, buf + len, sizeof buf - 1 - len)) > 0) len += (size_t)r;
+        // a client that sends nothing must not hold the server (it serves one at a time)
+        struct timeval tv = { 3, 0 }; setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        uint32_t len = 0;
+        if (!read_all(c, &len, 4) || len >= sizeof buf || !read_all(c, buf, len)) {
+            io_log("serve: a request did not arrive whole (len %u) - dropped", (unsigned)len);
+            close(c); continue;
+        }
         buf[len] = 0;
         char *av[256]; int ac = 0; av[ac++] = "qa-io";
         for (size_t i = 0; i < len && ac < 255; ) { av[ac++] = buf + i; i += strlen(buf + i) + 1; }
