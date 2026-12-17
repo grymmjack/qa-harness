@@ -50,8 +50,14 @@ click() {
     driver_input_button down "$btn"
     _qa_press_note "$ax" "$ay" "$btn"
     _qa_hold 2 0.05    # a whole frame sees the button down
-    driver_input_move $(( ax + 1 )) "$ay"
-    _qa_hold 1 0.05
+    # The 1 px nudge while down was an SDL2 + XTEST workaround (it took a press only
+    # with motion in it). A driver that does not need it sets DRIVER_CLICK_NUDGE=0:
+    # half a viewport px at DISPLAY_SCALE 2 can be a whole canvas px, and a Move-tool
+    # click became a 1 px move of the layers (macOS: 3 undo steps from one click).
+    if [[ "${DRIVER_CLICK_NUDGE:-1}" == 1 ]]; then
+        driver_input_move $(( ax + 1 )) "$ay"
+        _qa_hold 1 0.05
+    fi
     driver_input_button up "$btn"
     _qa_hold 1 0.1
 }

@@ -234,7 +234,12 @@ static void type_text(const char *s) {
         if (shift) { post_mod(sh, 1); ms(20); }
         for (int down = 1; down >= 0; down--) {
             CGEventRef e = CGEventCreateKeyboardEvent(g_src, (CGKeyCode)code, down);
-            CGEventKeyboardSetUnicodeString(e, 1, &c);
+            // the character only on a key-code-0 event: an event carrying its own string
+            // after a dead key (Option+U / E / N / I / ` on the US layout - DRAW's Alt+U,
+            // Alt+N ...) never reached the app again, typed text all lost (textmode-art-
+            // edit, textmode-rebind; a QB64 probe: 2026-12-17). The key code + a real
+            // Shift type the same character on the US layout.
+            if (!kn) CGEventKeyboardSetUnicodeString(e, 1, &c);
             if (kn) CGEventSetFlags(e, cur_flags());
             CGEventPost(kCGHIDEventTap, e);
             CFRelease(e);

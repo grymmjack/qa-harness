@@ -10,6 +10,9 @@
 # drives the real screen, mouse and keyboard.
 
 QA_IO="${QA_IO:-$HOME/.qa-runner/bin/qa-io}"
+# A click is down + up in place: CGEvent presses need no motion (the X11 driver's
+# 1 px nudge made Move-tool clicks 1 px moves here - core/input.sh click).
+DRIVER_CLICK_NUDGE=0
 
 # stat - GNU's `stat -c FORMAT` for the tests (they are written on Linux and sourced
 # into this shell). macOS's BSD stat has no -c: map %s (size) and %Y (mtime) onto
