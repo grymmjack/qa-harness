@@ -85,9 +85,17 @@ static void st_save(void) {
     FILE *f = fopen(st_path(), "w");
     if (f) { fprintf(f, "%lu %llu\n", st_buttons, (unsigned long long)st_flags); fclose(f); }
 }
+// The modifiers an event carries are the ones qa-io holds (st_flags), never the HID
+// system state's: that state lags the events just posted, so a combo's releases
+// (ctrl+shift+n lets go of Shift, then at once of Ctrl) read Shift as still down and
+// the last FlagsChanged put it back - the HID state then kept Shift, every later
+// scroll inherited it and macOS turned the wheel sideways (layer-bar, tool-options-
+// paint, mypaint: 'the wheel does nothing on the Mac', 2026-12-17). Other bits (Caps
+// Lock ...) still come from the system.
+#define QA_MOD_MASK (kCGEventFlagMaskShift | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand)
 static CGEventFlags cur_flags(void) {
     st_load();
-    return CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) | st_flags;
+    return (CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) & ~(CGEventFlags)QA_MOD_MASK) | st_flags;
 }
 
 // ── keys ─────────────────────────────────────────────────────────────────────
@@ -298,6 +306,7 @@ static int button(int b, int down) {
 static void scroll(int up, int n) {
     for (int i = 0; i < n; i++) {
         CGEventRef e = CGEventCreateScrollWheelEvent(g_src, kCGScrollEventUnitLine, 1, up ? 1 : -1);
+        CGEventSetFlags(e, cur_flags());   // Shift only when qa-io holds it (a Shift wheel goes sideways)
         CGEventPost(kCGHIDEventTap, e);
         CFRelease(e);
         ms(20);
