@@ -55,36 +55,44 @@ driver_input_button_move() { # down|up  btn  [x y]
 # keydown, sleep so the app's _KEYDOWN polling registers them, tap the base key,
 # then release. Without this, xdotool's microsecond press/release finishes before
 # the app's next frame poll.
+# _x11_hold FRAMES SECS - keep a key state until the app has run FRAMES more frames
+# (frame sync, core/input.sh qa_frames), at most SECS; without sync: sleep SECS.
+# The fixed holds were sized for a 13 fps idle app (~0.4 s a Ctrl combo) - over half of
+# a keyboard-heavy test (textmode-art: 75 s of 385 in key holds, 2026-12-16).
+_x11_hold() {
+    if declare -F qa_frames >/dev/null; then qa_frames "$1" "$2" || true; else sleep "$2"; fi
+}
+
 driver_input_key() {
     local combo=$1
     if [[ "$combo" == *"+"* ]]; then
         # Split modifier combo: ctrl+shift+n → mods=(ctrl shift) base=n
-        local IFS='+' parts=($combo)
+        local parts; IFS='+' read -ra parts <<< "$combo"   # (no 'local IFS=+': qa_frames' reads inherit it)
         local base="${parts[-1]}"
         local mods=("${parts[@]:0:${#parts[@]}-1}")
         # Hold modifiers one at a time so the polling loop registers each
         local m
         for m in "${mods[@]}"; do
             xdotool keydown "$m"
-            sleep 0.06   # hold each modifier ~3-4 frames at 59fps
+            _x11_hold 2 0.06   # the app polls each modifier down
         done
-        sleep 0.06   # let the app poll the full modifier state
-        # Press and release the base key while modifiers are held.
-        # Hold 200ms so that even at 13fps idle (~77ms/frame) it spans 2+ frames
+        _x11_hold 1 0.06   # ... and the full modifier state
+        # Press and release the base key while modifiers are held: 3 frames down, so
+        # a _KEYDOWN poll sees it (was 200 ms for a 13 fps idle app)
         xdotool keydown "$base"
-        sleep 0.20
+        _x11_hold 3 0.20
         xdotool keyup "$base"
-        sleep 0.04
+        _x11_hold 1 0.04
         # Release modifiers in reverse order
         local i
         for (( i=${#mods[@]}-1; i>=0; i-- )); do
             xdotool keyup "${mods[$i]}"
         done
     else
-        # keydown/sleep/keyup instead of 'xdotool key' so _KEYDOWN-polling sees
-        # the key held for at least 2 idle frames
+        # keydown / hold / keyup instead of 'xdotool key' so _KEYDOWN-polling sees
+        # the key held for at least 2 frames
         xdotool keydown "$combo"
-        sleep 0.10
+        _x11_hold 2 0.10
         xdotool keyup "$combo"
     fi
     sleep 0.05

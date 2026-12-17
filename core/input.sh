@@ -198,7 +198,7 @@ key() {
     for combo in "$@"; do
         driver_input_key "$combo"
     done
-    sleep 0.1
+    qa_frames 1 0.1 || true   # the app took the release (frame sync; else 0.1 s)
 }
 
 # Move the cursor to an inert corner so the app's crosshair overlay doesn't appear
