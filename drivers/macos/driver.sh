@@ -165,6 +165,39 @@ OSA
     done <<< "$pts"
     return 0
 }
+# Desktop apps that take key combos before the app under test sees them, paused for
+# the run (runner: driver_run_begin / driver_run_end). Rectangle's defaults are
+# Ctrl+Option + arrows / Return / Delete / C D E F G T U I J K - its Ctrl+Option+C
+# ("Center") moved DRAW's window 50 pt mid-test, so every later click missed, and
+# Ctrl+Option+J never reached DRAW (2026-12-17). QA_MAC_PAUSE_APPS="" keeps them.
+# What was paused is written down first, so a run killed before its end hands the
+# apps back at the next run's start.
+QA_MAC_PAUSE_APPS=${QA_MAC_PAUSE_APPS-Rectangle}
+_QA_PAUSED_FILE="$HOME/.qa-runner/paused-apps"
+_qa_resume_apps() {
+    local a
+    [[ -s "$_QA_PAUSED_FILE" ]] || return 0
+    while IFS= read -r a; do
+        [[ -n "$a" ]] && open -g -a "$a" >/dev/null 2>&1 && echo "qa: $a started again" >&2
+    done < "$_QA_PAUSED_FILE"
+    rm -f "$_QA_PAUSED_FILE"
+}
+driver_run_begin() {
+    local a i
+    _qa_resume_apps
+    mkdir -p "${_QA_PAUSED_FILE%/*}"
+    for a in $QA_MAC_PAUSE_APPS; do
+        pgrep -xq "$a" || continue
+        echo "$a" >> "$_QA_PAUSED_FILE"
+        osascript -e "quit app \"$a\"" >/dev/null 2>&1
+        for (( i = 0; i < 30; i++ )); do pgrep -xq "$a" || break; sleep 0.1; done
+        pgrep -xq "$a" && kill $(pgrep -x "$a")
+        echo "qa: $a paused for this run (it takes Ctrl+Option keys; QA_MAC_PAUSE_APPS)" >&2
+    done
+    return 0
+}
+driver_run_end() { _qa_resume_apps; return 0; }
+
 driver_window_bounds()   { "$QA_IO" client "$1" 2>/dev/null; }   # the CLIENT area, as the X11 driver reports it
 driver_window_key()      { "$QA_IO" activate "$1" 2>/dev/null; "$QA_IO" key "$2"; }
 

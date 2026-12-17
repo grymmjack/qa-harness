@@ -433,6 +433,7 @@ _qa_foreign_check() {
 _qa_on_exit() {
     local rc=$? reason
     adapter_quit
+    declare -F driver_run_end >/dev/null && driver_run_end
     [[ "${_QA_DONE:-0}" -eq 1 || ! -f "$STATUS_JSON" ]] && return
     reason=${QA_ABORT_REASON:-"runner exited (code $rc)"}
     reason=${reason//\\/\/}; reason=${reason//\"/\'}
@@ -712,6 +713,11 @@ qa_main() {
     command -v driver_check_deps >/dev/null 2>&1 && { driver_check_deps || exit 1; }
     _calibrate_ae
     trap '_qa_on_exit' EXIT
+    # A real desktop's helpers can take the app's keys before it sees them (on the
+    # Mac farm Rectangle's Ctrl+Option+C centred DRAW's window: every click after
+    # it landed 50 pt off). driver_run_begin pauses them, driver_run_end (at exit)
+    # gives them back.
+    declare -F driver_run_begin >/dev/null && driver_run_begin
     trap 'QA_ABORT_REASON="stopped (Ctrl+C / killed)"; exit 130' INT TERM
 
     # Count cached passes for banner
