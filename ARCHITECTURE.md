@@ -131,7 +131,7 @@ Classification (→ where each piece lands):
 **→ core/** (portable, de-app'd)
 - logging + tally: `log/info/dbg/pass/fail/warn/skip`, `PASS/FAIL/SKIP`
 - region registry + marks: `region`, `snap`, `_calibrate_region`, `_emit_where_on_fail`
-- assertions: `assert_regions_differ/same`, AE calibration `_calibrate_ae/_ae_number`
+- assertions: `assert_regions_differ/same` (they count changed pixels with `qa_px_diff A B [FUZZ%]` - never `compare -metric AE`, which ImageMagick 7.1.2 weights by distance), AE calibration `_calibrate_ae/_ae_number`
 - capture orchestration: `snap_region` crop logic (pixels come from the driver)
 - eta: `_record_duration/_eta_for/_fmt_secs`
 - live status: `_write_status/_suffix_eta` + `--status`
