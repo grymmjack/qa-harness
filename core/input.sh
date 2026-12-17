@@ -343,6 +343,28 @@ native_path() {
     if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi
 }
 
+# qa_pids_with_arg TEXT — PIDs of the processes whose command line contains TEXT (plain
+# text, not a pattern), one per line. [Windows] Git Bash's pgrep / ps see only MSYS
+# processes - a native program the app starts (a second DRAW.exe) was invisible to
+# them (drag-drop-settings on the thinkpad), so ask Windows itself (CIM).
+qa_pids_with_arg() {
+    [[ -n "$1" ]] || return 0
+    if command -v cygpath >/dev/null 2>&1; then
+        QA_PA_TEXT="$1" powershell -NoProfile -Command '$t = $env:QA_PA_TEXT; Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($t) -and $_.ProcessId -ne $PID -and $_.Name -notmatch "^(powershell|pwsh|bash|sh)\.exe$" } | ForEach-Object { $_.ProcessId }' 2>/dev/null | tr -d '\r'
+    else
+        pgrep -f -- "$1" 2>/dev/null | grep -vx "$$"
+    fi
+}
+# qa_kill_pids PID... — end those processes (by PID - never by name or pattern)
+qa_kill_pids() {
+    local p
+    for p in "$@"; do
+        [[ "$p" =~ ^[0-9]+$ ]] || continue
+        if command -v cygpath >/dev/null 2>&1; then taskkill //PID "$p" //F >/dev/null 2>&1
+        else kill "$p" 2>/dev/null; fi
+    done
+}
+
 # qa_fsize FILE / qa_mtime FILE — its size in bytes / modification time (epoch s), empty
 # if it is missing. `stat -c` is GNU only: macOS's /usr/bin/stat reads -f as its format
 # flag and GNU's -f as "file system" (2026-12-16: anim-ansimation-export on the Mac got

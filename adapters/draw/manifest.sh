@@ -39,6 +39,14 @@ WINDOW_TITLE="DRAW v"
 # SPLASH_ENABLED is the factory 1: on mac / Windows they showed it on the real
 # screen (2026-12-16). A test that wants the splash: unset DRAW_NO_SPLASH there.
 export DRAW_NO_SPLASH=1
+# Crash reports into this run's own folder (DRAW_CRASH_DIR), not the shared
+# <Desktop>/DRAW-log/DRAW-crash-logs: there a crash of one -j worker, another run
+# or a bisect build failed every test that was running beside it with "new crash
+# report" (2026-12-16). Same default as the runner's RESULTS_DIR (sourced later).
+QA_CRASH_DIR="${QA_RESULTS_DIR:-${QA_HARNESS_ROOT:-.}/results}/crash-logs"
+mkdir -p "$QA_CRASH_DIR" 2>/dev/null
+QA_CRASH_DIR="$(cd "$QA_CRASH_DIR" 2>/dev/null && pwd || echo "$QA_CRASH_DIR")"
+if command -v cygpath >/dev/null 2>&1; then export DRAW_CRASH_DIR="$(cygpath -m "$QA_CRASH_DIR")"; else export DRAW_CRASH_DIR="$QA_CRASH_DIR"; fi
 DRAW_PID=""
 DRAW_WID=""
 # app state a test can change (a relaunch) - handed back from the watchdog's
@@ -910,7 +918,7 @@ adapter_window_title() {
 # error (FatalError stashes it and RESUME NEXTs), leaving only a report here.
 # NOTE: a crash that recurs inside the render loop never flushes a report file, so
 # this trap alone is incomplete — see adapter_console_log below.
-adapter_crashlog_dir() { echo "$HOME/Desktop/DRAW-log/DRAW-crash-logs"; }
+adapter_crashlog_dir() { echo "$QA_CRASH_DIR"; }   # this run's own (DRAW_CRASH_DIR, above)
 
 # adapter_console_log → the per-launch capture of DRAW's $CONSOLE output (set in
 # draw_launch). The runner's crash check greps it for QB64 runtime-error lines,
