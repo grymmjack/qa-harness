@@ -59,6 +59,9 @@ driver_input_button_move() { # down|up  btn  [x y]
 # (frame sync, core/input.sh qa_frames), at most SECS; without sync: sleep SECS.
 # The fixed holds were sized for a 13 fps idle app (~0.4 s a Ctrl combo) - over half of
 # a keyboard-heavy test (textmode-art: 75 s of 385 in key holds, 2026-12-16).
+# XTEST input is in the X server before xdotool returns: the app's next poll sees it,
+# so holds can count the app's frames (core/input.sh _qa_hold)
+DRIVER_FRAME_HOLDS=1
 _x11_hold() {
     if declare -F qa_frames >/dev/null; then qa_frames "$1" "$2" || true; else sleep "$2"; fi
 }

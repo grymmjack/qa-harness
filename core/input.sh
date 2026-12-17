@@ -25,6 +25,14 @@ _qa_press_gap() { # SCREEN_X SCREEN_Y BUTTON
     (( left > 0 )) && sleep "$(printf '0.%06d' "$left")"
     return 0
 }
+# _qa_hold FRAMES SECS - keep an input state (a key / button down, a pointer resting)
+# until the app has run FRAMES more frames, at most SECS - when the driver says its
+# input reaches the app before its next frame (DRIVER_FRAME_HOLDS=1: Linux XTEST);
+# otherwise, or without frame sync, sleep SECS. [macOS / Windows] qa-io posts events
+# the OS delivers later, so counting the app's frames from the send proves nothing.
+_qa_hold() {
+    if [[ "${DRIVER_FRAME_HOLDS:-0}" == 1 ]]; then qa_frames "$1" "$2" || true; else sleep "$2"; fi
+}
 _qa_press_note() { [[ -n "${EPOCHREALTIME:-}" ]] && _QA_LAST_PRESS="$(_qa_now_us) $1 $2 $3"; return 0; }
 
 # click X Y [button=1] — logical coords.
@@ -37,15 +45,15 @@ click() {
     dbg "click vp=($x,$y) abs=($ax,$ay) btn=$btn"
     _qa_press_gap "$ax" "$ay" "$btn"
     driver_input_move "$ax" "$ay"
-    sleep 0.08
+    _qa_hold 2 0.08    # the app has the pointer there (hover state) before the press
     _qa_input_mark
     driver_input_button down "$btn"
     _qa_press_note "$ax" "$ay" "$btn"
-    sleep 0.05
+    _qa_hold 2 0.05    # a whole frame sees the button down
     driver_input_move $(( ax + 1 )) "$ay"
-    sleep 0.05
+    _qa_hold 1 0.05
     driver_input_button up "$btn"
-    sleep 0.1
+    _qa_hold 1 0.1
 }
 
 # right_click X Y
@@ -60,6 +68,7 @@ double_click() {
     local ax ay
     _qa_pre_input
     read -r ax ay <<< "$(adapter_to_screen "$1" "$2")"
+    _qa_press_gap "$ax" "$ay" 1   # a click just before on this spot + this pair = a triple
     driver_input_move "$ax" "$ay"; sleep 0.05
     # one atomic sequence with exact pauses: the app's double-click window (DRAW:
     # 0.3s) must not depend on what one driver call costs (~70ms on Windows -
@@ -198,7 +207,7 @@ key() {
     for combo in "$@"; do
         driver_input_key "$combo"
     done
-    qa_frames 1 0.1 || true   # the app took the release (frame sync; else 0.1 s)
+    _qa_hold 1 0.1   # the app took the release
 }
 
 # Move the cursor to an inert corner so the app's crosshair overlay doesn't appear

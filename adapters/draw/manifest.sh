@@ -880,6 +880,11 @@ adapter_quit() { draw_quit; }
 adapter_after_test() {
     [[ "${KEEP_OPEN:-0}" -eq 1 ]] && return   # last test in --keep-open: leave it up
     draw_settle                                # bounded: until no "DRAW v" window is mapped
+    # --developer: DRAW's action log ([FIRE] ... action=) per test - the next launch
+    # deletes inputs.log, so a farm run kept only its last test's
+    if [[ "${DRAW_EXTRA_ARGS:-}" == *--developer* && -s "$DRAW_ROOT/inputs.log" ]]; then
+        mkdir -p "$RESULTS_DIR/inputs" && cp "$DRAW_ROOT/inputs.log" "$RESULTS_DIR/inputs/${CURRENT_TEST:-test}.log" 2>/dev/null
+    fi
     local pid _me=$$
     # Only DRAWs the harness launched (they all run with --config $QA_CFG), never
     # the user's own DRAW from the same checkout - matching "$DRAW_BIN" alone
