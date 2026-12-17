@@ -357,6 +357,20 @@ static int cmd_find(const char *pid, const char *title) {
     CFRelease(a); return 1;
 }
 
+// Every on-screen window, one per line: id pid layer x y w h owner | title (pixels).
+static int cmd_windows(void) {
+    CFArrayRef a = win_list(); char name[512], owner[256];
+    for (CFIndex i = 0; i < CFArrayGetCount(a); i++) {
+        CFDictionaryRef d = CFArrayGetValueAtIndex(a, i); CGRect r;
+        CGRectMakeWithDictionaryRepresentation(CFDictionaryGetValue(d, kCGWindowBounds), &r);
+        dict_str(d, kCGWindowName, name, sizeof name); dict_str(d, kCGWindowOwnerName, owner, sizeof owner);
+        printf("%ld %ld %ld %ld %ld %ld %ld %s | %s\n", dict_long(d, kCGWindowNumber), dict_long(d, kCGWindowOwnerPID),
+               dict_long(d, kCGWindowLayer), (long)(r.origin.x * g_scale + .5), (long)(r.origin.y * g_scale + .5),
+               (long)(r.size.width * g_scale + .5), (long)(r.size.height * g_scale + .5), owner, name);
+    }
+    CFRelease(a); return 0;
+}
+
 static int cmd_title(long id) {
     CFArrayRef a = win_list(); CFDictionaryRef d = find_win(a, id); char name[512];
     if (!d) { CFRelease(a); return 1; }
@@ -465,6 +479,7 @@ static int dispatch(int argc, char **argv) {
     if (!strcmp(c, "type") && argc >= 3)    { type_text(argv[2]); return 0; }
     if (!strcmp(c, "scroll") && argc >= 3)  { scroll(!strcmp(argv[2], "up"), argc >= 4 ? atoi(argv[3]) : 1); return 0; }
     if (!strcmp(c, "find") && argc >= 4)    return cmd_find(argv[2], argv[3]);
+    if (!strcmp(c, "windows"))              return cmd_windows();
     if (!strcmp(c, "title") && argc >= 3)   return cmd_title(atol(argv[2]));
     if (!strcmp(c, "bounds") && argc >= 3)  return cmd_bounds(atol(argv[2]));
     if (!strcmp(c, "client") && argc >= 3)  return cmd_client(atol(argv[2]));

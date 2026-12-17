@@ -111,6 +111,60 @@ OSA
     echo "ERROR: could not bring the app to the front (front pid $(_front_pid), app pid $pid) - check Privacy & Security > Automation: QA Runner > System Events" >&2
     return 1
 }
+# Boxes no test asked for (runner: before each test and after a failing one):
+# "X quit unexpectedly" crash reports, privacy prompts ("... wants access to
+# control ..."), CFUserNotification alerts. All are UserNotificationCenter
+# windows. A DRAW crash report left up covered the canvas for the whole next
+# run on the mac farm (2026-12-17). "id<TAB>pid<TAB>owner<TAB>class<TAB>text".
+_unc_texts() {
+    osascript 2>/dev/null <<'OSA'
+tell application "System Events" to tell process "UserNotificationCenter"
+    set out to ""
+    repeat with w in windows
+        try
+            set out to out & (value of static text 1 of w) & " / "
+        end try
+    end repeat
+    return out
+end tell
+OSA
+}
+driver_foreign_windows() {
+    local l t; l=$("$QA_IO" windows 2>/dev/null | awk '$8 == "UserNotificationCenter" { print $1 "\t" $2 }')
+    [[ -n "$l" ]] || return 0
+    t=$(_unc_texts | tr -d '\t\n')
+    while IFS=$'\t' read -r id pid; do printf '%s\t%s\tUserNotificationCenter\talert\t%s\n' "$id" "$pid" "${t% / }"; done <<< "$l"
+    return 0
+}
+# Closes every such box (the runner then re-lists): a REAL click on its safe
+# button - never Allow / Reopen / Report. A privacy prompt ignores an AX click.
+driver_close_window() {
+    local pts s x y
+    pts=$(osascript 2>/dev/null <<'OSA'
+tell application "System Events" to tell process "UserNotificationCenter"
+    set out to ""
+    repeat with w in windows
+        repeat with b in {"Ignore", "Don’t Allow", "Don't Allow", "Cancel", "OK", "Close"}
+            if exists button (contents of b) of w then
+                set {px, py} to position of button (contents of b) of w
+                set {sx, sy} to size of button (contents of b) of w
+                set out to out & ((px + sx / 2) as integer) & " " & ((py + sy / 2) as integer) & linefeed
+                exit repeat
+            end if
+        end repeat
+    end repeat
+    return out
+end tell
+OSA
+)
+    s=$(driver_backing_scale)
+    while read -r x y; do
+        [[ $x =~ ^[0-9]+$ && $y =~ ^[0-9]+$ ]] || continue
+        "$QA_IO" seq move $(( x * s )) $(( y * s )) sleep 150 down 1 sleep 60 up 1 >/dev/null 2>&1
+        sleep 0.3
+    done <<< "$pts"
+    return 0
+}
 driver_window_bounds()   { "$QA_IO" client "$1" 2>/dev/null; }   # the CLIENT area, as the X11 driver reports it
 driver_window_key()      { "$QA_IO" activate "$1" 2>/dev/null; "$QA_IO" key "$2"; }
 
