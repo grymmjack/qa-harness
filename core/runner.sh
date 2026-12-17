@@ -323,7 +323,7 @@ run_test_file() {
     QA_SYNC_OFF=0
     grep -qiE '^[[:space:]]*#[[:space:]]*QA-SYNC:[[:space:]]*off' "$test_file" 2>/dev/null && QA_SYNC_OFF=1
     _crash_snapshot
-    QA_SYNC_SAVED_US=0
+    QA_SYNC_SAVED_US=0; QA_SETTLE_N=0; QA_SETTLE_CAPPED=0
     # flight recorder (QA_VIDEO=0: off): film the test, keep it only if it fails
     local _vid=""
     QA_TIMELINE=""
@@ -368,6 +368,14 @@ run_test_file() {
     local _sv=$(( ${QA_SYNC_SAVED_US:-0} / 1000000 ))
     QA_SYNC_SAVED_TOTAL=$(( ${QA_SYNC_SAVED_TOTAL:-0} + _sv ))
     log "${GREEN}  ► $name: done (${_dur}s$( (( _sv > 0 )) && echo ", frame sync saved ${_sv}s"))${RESET}"
+    # the app never settled: nearly every synced wait ran to its cap with the app still
+    # busy - something redraws on its own every frame (an idle bug in the app, or a state
+    # that changes on the clock the adapter should count as not settled). Found this
+    # way: DRAW's Pen panel docked out of sight redrew the GUI every frame (2026-12-17).
+    if (( ${QA_SETTLE_N:-0} >= 20 && ${QA_SETTLE_CAPPED:-0} * 100 >= ${QA_SETTLE_N:-0} * 80 )); then
+        log "${YELLOW}  ⚠ $name: the app settled in only $(( QA_SETTLE_N - QA_SETTLE_CAPPED )) of $QA_SETTLE_N waits - it keeps redrawing with no input (an idle bug?); the waits ran to their caps${RESET}"
+        mkdir -p "$RESULTS_DIR" && printf '%s\t%s\t%s\n' "$name" "$QA_SETTLE_N" "$QA_SETTLE_CAPPED" >> "$RESULTS_DIR/never-settled.tsv"
+    fi
 
     # Record in passed cache if no new failures
     if [[ $FAIL -eq $fail_before ]]; then
@@ -446,7 +454,7 @@ _qa_on_exit() {
 #   limit: `# QA-TIMEOUT: <seconds>` in the test's header, else $QA_TEST_TIMEOUT
 #   (default 600s - the slowest normal test takes ~4 min).
 QA_TEST_TIMEOUT=${QA_TEST_TIMEOUT:-600}
-_STATE_VARS="PASS FAIL SKIP LAST_FAIL_MSG SNAP_SEQ QA_SYNC_SAVED_US"
+_STATE_VARS="PASS FAIL SKIP LAST_FAIL_MSG SNAP_SEQ QA_SYNC_SAVED_US QA_SETTLE_N QA_SETTLE_CAPPED"
 
 _test_timeout_for() {
     local t

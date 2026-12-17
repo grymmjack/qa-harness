@@ -254,6 +254,7 @@ _qa_input_mark() {
     return 0
 }
 QA_SYNC_SAVED_US=0   # this test: time the synced waits did not sleep (reported by the runner)
+QA_SETTLE_N=0; QA_SETTLE_CAPPED=0   # this test: synced settles, and those that ran to their cap
 qa_settle() {
     local cap=$1
     if [[ "${QA_SYNC:-1}" == 0 || "${QA_SYNC_OFF:-0}" == 1 || -z "${QA_SYNC_FILE:-}" \
@@ -273,10 +274,10 @@ qa_settle() {
         # settled, and (after an input) the app has counted it
         if [[ -n "$f" ]] && (( f - f0 >= 4 && s >= 3 )) && [[ -z "$need" || "${i:-0}" -gt "$need" ]]; then
             (( capus > now - t0 )) && QA_SYNC_SAVED_US=$(( QA_SYNC_SAVED_US + capus - (now - t0) ))
-            _QA_INPUT_MARK=""
+            _QA_INPUT_MARK=""; QA_SETTLE_N=$(( QA_SETTLE_N + 1 ))
             return 0
         fi
-        (( now - t0 >= capus )) && { _QA_INPUT_MARK=""; return 1; }
+        (( now - t0 >= capus )) && { _QA_INPUT_MARK=""; QA_SETTLE_N=$(( QA_SETTLE_N + 1 )); QA_SETTLE_CAPPED=$(( QA_SETTLE_CAPPED + 1 )); return 1; }
     done
 }
 
