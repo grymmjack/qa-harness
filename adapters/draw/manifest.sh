@@ -256,14 +256,16 @@ QA_DRAW_DS=$(_num_or "$(_cfg DISPLAY_SCALE)" 1)                     # DRAW's own
 # DISPLAY_SCALE 1 (the window is sized in points, see _qa_cfg_overrides): there such
 # a test is skipped with the reason instead of failing (~40 tests failed every Mac
 # run on this, 2026-12-16). The runner asks through adapter_skip_reason.
-adapter_skip_reason() {
-    local want
-    want=$(sed -n '2,40{ s/^#[[:space:]]*QA-DISPLAY-SCALE:[[:space:]]*\([0-9][0-9]*\).*/\1/p; }' "$1" | head -1)
+adapter_skip_reason_v() {   # -> ADAPTER_OUT
+    local want=""
+    ADAPTER_OUT=""
+    _qa_header "$1" '^#[[:space:]]*QA-DISPLAY-SCALE:[[:space:]]*([0-9]+)' 2 40 && want=${BASH_REMATCH[1]}
     [[ -z "$want" || "$want" == "$QA_DRAW_DS" ]] && return 0
     local why="QA_PIN_DISPLAY_SCALE"
     (( QA_BACKING > 1 )) && why="Retina: the window is sized in points - until QB64-PE #789, native pixel density"
-    echo "QA-DISPLAY-SCALE: written for DRAW at DISPLAY_SCALE $want - this run pins $QA_DRAW_DS ($why)"
+    ADAPTER_OUT="QA-DISPLAY-SCALE: written for DRAW at DISPLAY_SCALE $want - this run pins $QA_DRAW_DS ($why)"
 }
+adapter_skip_reason() { adapter_skip_reason_v "$1"; [[ -n "$ADAPTER_OUT" ]] && echo "$ADAPTER_OUT"; return 0; }
 
 # Window decoration height — detected after window creation (always 0 here; see
 # driver_detect_decoration_height). Override with DECORATION_H=22.
@@ -383,9 +385,10 @@ _update_win_pos() {
 # ── 4. Logical → screen mapping (the seam) ───────────────────────────────────
 # Ported from draw-qa.sh _abs. DECORATION_H skips the title bar so (0,0) maps to
 # the client-area origin; each logical pixel is DISPLAY_SCALE physical pixels.
-adapter_to_screen() {
+adapter_to_screen() { adapter_to_screen_v "$@"; echo "$ADAPTER_OUT"; }
+adapter_to_screen_v() {   # -> ADAPTER_OUT
     [[ -z "$WIN_ABS_X" ]] && _update_win_pos
-    echo $(( WIN_ABS_X + $1 * DISPLAY_SCALE )) $(( WIN_ABS_Y + DECORATION_H + $2 * DISPLAY_SCALE ))
+    ADAPTER_OUT="$(( WIN_ABS_X + $1 * DISPLAY_SCALE )) $(( WIN_ABS_Y + DECORATION_H + $2 * DISPLAY_SCALE ))"
 }
 # DRAW's tests call `_abs vx vy` directly when they drop to raw xdotool for
 # multi-step gestures (pan, hold-key drags, mid-drag key taps). Expose it under
@@ -437,7 +440,7 @@ wake_draw() {
     _update_win_pos
     draw_focus
     local ax ay
-    read -r ax ay <<< "$(adapter_to_screen 50 60)"
+    adapter_to_screen_v 50 60; read -r ax ay <<< "$ADAPTER_OUT"
     driver_input_move "$ax" "$ay"
     driver_input_move_rel 1 0
     sleep 0.03
@@ -535,17 +538,16 @@ adapter_pre_launch() {
         : > "$QBCOV_FILE"
     fi
     [[ -f "$test_file" ]] || return 0
-    local line kv
-    line=$(grep -m1 -E '^[[:space:]]*#[[:space:]]*QA-OPTIONS:' "$test_file" 2>/dev/null)
-    line=${line#*QA-OPTIONS:}
+    local line="" kv
+    _qa_header "$test_file" '^[[:space:]]*#[[:space:]]*QA-OPTIONS:(.*)' && line=${BASH_REMATCH[1]}
     # A workspace saves the layout changes made in it into its file, and DRAW's
     # user workspaces folder is outside the QA config: unless the test pins its
     # own (or runs on a copied user profile), give it an empty one of its own,
     # so no run can write the user's real workspaces.
     if [[ "$QA_USER_PROFILE" != 1 && " $line " != *" WORKSPACES_DIR="* ]]; then
         local wsd="$RESULTS_DIR/draw-qa-workspaces"
-        rm -rf "$wsd"; mkdir -p "$wsd"
-        [[ "${QA_OS:-}" == Windows ]] && wsd=$(cygpath -w "$wsd" 2>/dev/null || echo "$wsd")
+        _qa_fresh_dir "$wsd"
+        [[ "${QA_OS:-}" == Windows ]] && { native_path_v "$wsd"; wsd=${_NP//\//\\}; }
         DRAW_TEST_OPTIONS+=" --option WORKSPACES_DIR=$wsd"
     fi
     # The config folder (DRAW.bindings - the keymap Customize Controls writes - TDF
@@ -559,8 +561,8 @@ adapter_pre_launch() {
     #     # QA-BINDINGS: ASSETS/PRESETS/deluxepaint.bindings
     # starts the test with that file as its DRAW.bindings (repo-relative).
     QA_CONFIG_DIR=""
-    if [[ "$QA_USER_PROFILE" != 1 && ( "$(uname -s)" == Linux || "$(uname -s)" == Darwin ) ]]; then
-        local qcfg="$RESULTS_DIR/draw-qa-config" src bfile
+    if [[ "$QA_USER_PROFILE" != 1 && ( "${QA_OS:-}" == Linux || "${QA_OS:-}" == macOS ) ]]; then
+        local qcfg="$RESULTS_DIR/draw-qa-config" src bfile="" _bw
         rm -rf "$qcfg"; mkdir -p "$qcfg/DRAW"
         src=$QA_USER_CONFIG_DIR   # (resolved when the adapter loaded, before any export)
         if [[ -d "$src" ]]; then
@@ -571,8 +573,9 @@ adapter_pre_launch() {
             done
         fi
         : > "$qcfg/DRAW/MIGRATED_TO_NATIVE.txt"   # (no first-run "settings moved" dialog)
-        bfile=$(grep -m1 -E '^[[:space:]]*#[[:space:]]*QA-BINDINGS:' "$test_file" 2>/dev/null)
-        bfile=$(echo ${bfile#*QA-BINDINGS:})
+        if _qa_header "$test_file" '^[[:space:]]*#[[:space:]]*QA-BINDINGS:(.*)'; then
+            read -r -a _bw <<< "${BASH_REMATCH[1]}"; bfile="${_bw[*]}"
+        fi
         if [[ -n "$bfile" ]]; then
             cp "$DRAW_ROOT/$bfile" "$qcfg/DRAW/DRAW.bindings" && info "Keymap: $bfile"
         fi
@@ -588,11 +591,22 @@ adapter_pre_launch() {
         # [Windows] a POSIX path (/tmp/draw-qa-seasons) is Git Bash's: DRAW would read
         # it as C:\tmp\..., not the folder the test filled - give DRAW the real one
         elif [[ "${QA_OS:-}" == Windows && "${kv#*=}" == /* ]]; then
-            kv="${kv%%=*}=$(native_path "${kv#*=}")"
+            native_path_v "${kv#*=}"; kv="${kv%%=*}=$_NP"
         fi
         DRAW_TEST_OPTIONS+=" --option $kv"
     done
     [[ -n "$DRAW_TEST_OPTIONS" ]] && info "Per-test DRAW options:${DRAW_TEST_OPTIONS}"
+}
+
+# window lookups into DRIVER_OUT - without a subshell where the driver can (each
+# $(...) is a fork, ~65 ms on Windows, and the launch polls)
+_dl_find_v() {
+    if declare -F driver_window_find_v >/dev/null; then driver_window_find_v "$@" || DRIVER_OUT=""
+    else DRIVER_OUT=$(driver_window_find "$@"); fi
+}
+_dl_bounds_v() {
+    if declare -F driver_window_bounds_v >/dev/null; then driver_window_bounds_v "$1" || DRIVER_OUT=""
+    else DRIVER_OUT=$(driver_window_bounds "$1"); fi
 }
 
 # Ported from draw-qa.sh draw_launch. Exposed to tests under that name too.
@@ -603,7 +617,7 @@ draw_launch() {
         QA_ABORT_REASON="$DRAW_BIN not found or not executable (rebuilt while the run was using it?)"
         exit 1
     fi
-    info "Launching DRAW (--config $(basename "$QA_CFG"))..."
+    info "Launching DRAW (--config ${QA_CFG##*/})..."
     # Capture DRAW's console ($CONSOLE) output to a per-launch log so runtime
     # errors are trappable. DRAW survives a trapped error (FatalError RESUME NEXT)
     # and — critically — a crash that recurs inside the RENDER loop never flushes a
@@ -616,7 +630,7 @@ draw_launch() {
     # this a leftover inputs.log from an earlier --developer run makes the
     # dispatch tests (fire-*) assert against stale content in a NORMAL run instead
     # of skipping. In --developer runs DRAW recreates it during the test.
-    rm -f "$DRAW_ROOT/inputs.log" 2>/dev/null
+    [[ -e "$DRAW_ROOT/inputs.log" ]] && rm -f "$DRAW_ROOT/inputs.log" 2>/dev/null
     # A fresh cache dir per launch, never the user's: DRAW keeps its multi-instance
     # registry there (~/.cache/DRAW/instances), and test instances that are killed
     # leave their slots looking alive for a while - the user's own DRAW then opened
@@ -624,7 +638,7 @@ draw_launch() {
     # (the --capture hand-off) share it. Linux + macOS read XDG_CACHE_HOME (DRAW's
     # macOS build takes the Unix branch); Windows reads LOCALAPPDATA.
     local qa_cache="$RESULTS_DIR/draw-cache"
-    rm -rf "$qa_cache"; mkdir -p "$qa_cache"
+    _qa_fresh_dir "$qa_cache"
     # QA_USER_PROFILE: the user's config + data folders, copied fresh per launch
     if [[ "$QA_USER_PROFILE" == 1 && "${QA_OS:-}" != Windows ]]; then
         local qa_ucfg="$RESULTS_DIR/draw-user-config" qa_udata="$RESULTS_DIR/draw-user-data"
@@ -632,10 +646,10 @@ draw_launch() {
         [[ -d "$QA_USER_CONFIG_DIR" ]] && cp -a "$QA_USER_CONFIG_DIR" "$qa_ucfg/DRAW"
         [[ -d "$QA_USER_DATA_DIR" ]] && cp -a "$QA_USER_DATA_DIR" "$qa_udata/DRAW"
         export XDG_CONFIG_HOME="$qa_ucfg" XDG_DATA_HOME="$qa_udata"
-        info "User profile: $(basename "$QA_USER_CFG") + copies of $QA_USER_CONFIG_DIR and $QA_USER_DATA_DIR"
+        info "User profile: ${QA_USER_CFG##*/} + copies of $QA_USER_CONFIG_DIR and $QA_USER_DATA_DIR"
     fi
     if [[ "${QA_OS:-}" == Windows ]]; then
-        export LOCALAPPDATA; LOCALAPPDATA=$(cygpath -w "$qa_cache" 2>/dev/null || echo "$qa_cache")
+        native_path_v "$qa_cache"; export LOCALAPPDATA="${_NP//\//\\}"
     else
         export XDG_CACHE_HOME="$qa_cache"
     fi
@@ -651,15 +665,15 @@ draw_launch() {
     # core's qa_settle / wait_for end a wait once DRAW has settled. Removed first:
     # a record left by the last launch would read as this one's.
     export QA_SYNC_FILE="$RESULTS_DIR/draw-sync.bin"
-    rm -f "$QA_SYNC_FILE"
+    [[ -e "$QA_SYNC_FILE" ]] && rm -f "$QA_SYNC_FILE"
     local sync_opt=""
-    [[ "${QA_SYNC:-1}" != 0 ]] && sync_opt="--option QA_SYNC=$(native_path "$QA_SYNC_FILE")"
+    [[ "${QA_SYNC:-1}" != 0 ]] && { native_path_v "$QA_SYNC_FILE"; sync_opt="--option QA_SYNC=$_NP"; }
     # [Windows] DRAW's data folder is %APPDATA% there, not XDG_DATA_HOME (macOS
     # DRAW takes the $IF LINUX path code and reads it): a test that moves the data
     # folder with it (presets, palettes it writes) did not move it on Windows -
     # DRAW_DATA_DIR (every OS) carries it for this launch, unless the test set it.
     local qa_ddir=""
-    [[ "${QA_OS:-}" == Windows && -n "${XDG_DATA_HOME:-}" && -z "${DRAW_DATA_DIR:-}" ]] && qa_ddir=$(native_path "$XDG_DATA_HOME/DRAW")
+    [[ "${QA_OS:-}" == Windows && -n "${XDG_DATA_HOME:-}" && -z "${DRAW_DATA_DIR:-}" ]] && { native_path_v "$XDG_DATA_HOME/DRAW"; qa_ddir=$_NP; }
     ( cd "$DRAW_ROOT" && { [[ -z "$qa_ddir" ]] || export DRAW_DATA_DIR="$qa_ddir"; } && QB64PE_NOPROMPT=y exec "$DRAW_BIN" --config "$QA_CFG" $DRAW_EXTRA_ARGS $DRAW_TEST_OPTIONS $sync_opt ) > "$DRAW_CONSOLE_LOG" 2>&1 &
     DRAW_PID=$!
 
@@ -668,7 +682,7 @@ draw_launch() {
     # (Windows: a window lookup is a request to the qa-io server - poll finer)
     [[ "${QA_OS:-}" == Windows ]] && { wpoll=0.05; wn=20; }
     while [[ $i -lt $(( timeout * wn )) ]]; do
-        DRAW_WID=$(driver_window_find "$DRAW_PID" "$WINDOW_TITLE")
+        _dl_find_v "$DRAW_PID" "$WINDOW_TITLE"; DRAW_WID=$DRIVER_OUT
         [[ -n "$DRAW_WID" ]] && break
         sleep "$wpoll"
         i=$(( i + 1 ))
@@ -712,7 +726,7 @@ draw_launch() {
     if (( nowm )); then
         local gx gy gw gh gn=0 gt0=$SECONDS
         while (( SECONDS - gt0 < 15 )); do
-            read -r gx gy gw gh <<< "$(driver_window_bounds "$DRAW_WID")"
+            _dl_bounds_v "$DRAW_WID"; read -r gx gy gw gh <<< "$DRIVER_OUT"
             (( ${gw:-0} >= VIEWPORT_W * DISPLAY_SCALE - 4 && ${gh:-0} >= VIEWPORT_H * DISPLAY_SCALE - 4 )) && break
             kill -0 "$DRAW_PID" 2>/dev/null || break
             sleep 0.05
@@ -722,13 +736,13 @@ draw_launch() {
         while (( gn < 100 )); do
             sleep 0.05; gn=$(( gn + 1 ))
             px=$gx; py=$gy
-            read -r gx gy gw gh <<< "$(driver_window_bounds "$DRAW_WID")"
+            _dl_bounds_v "$DRAW_WID"; read -r gx gy gw gh <<< "$DRIVER_OUT"
             [[ "$gx,$gy" == "$px,$py" ]] && break
         done
     fi
     _update_win_pos
     info "Window position: ${WIN_ABS_X},${WIN_ABS_Y}"
-    if [[ "$DECORATION_H" -eq 0 ]]; then
+    if [[ "$DECORATION_H" -eq 0 && "${QA_OS:-}" != Windows ]]; then   # (Windows: always 0)
         DECORATION_H=$(driver_detect_decoration_height)
     fi
     info "Decoration height: ${DECORATION_H}px"
@@ -834,7 +848,7 @@ adapter_park_window() {
 # Ported from draw-qa.sh _verify_geometry_model.
 _verify_geometry_model() {
     local _x _y win_w win_h
-    read -r _x _y win_w win_h <<< "$(driver_window_bounds "$DRAW_WID")"
+    _dl_bounds_v "$DRAW_WID"; read -r _x _y win_w win_h <<< "$DRIVER_OUT"
     local want_w=$(( VIEWPORT_W * DISPLAY_SCALE ))
     local want_h=$(( VIEWPORT_H * DISPLAY_SCALE ))
     local dw=$(( win_w - want_w )); [[ $dw -lt 0 ]] && dw=$(( -dw ))
@@ -885,7 +899,7 @@ draw_quit() {
 # is already gone, so those tests must NOT call this and keep the overlap.
 draw_settle() {
     local i=0
-    while [[ $i -lt 60 ]] && [[ -n "$(driver_window_find "" "$WINDOW_TITLE")" ]]; do
+    while [[ $i -lt 60 ]] && { _dl_find_v "" "$WINDOW_TITLE"; [[ -n "$DRIVER_OUT" ]]; }; do
         sleep 0.1; i=$(( i + 1 ))
     done
 }
@@ -911,6 +925,10 @@ adapter_after_test() {
     if [[ "${DRAW_EXTRA_ARGS:-}" == *--developer* && -s "$DRAW_ROOT/inputs.log" ]]; then
         mkdir -p "$RESULTS_DIR/inputs" && cp "$DRAW_ROOT/inputs.log" "$RESULTS_DIR/inputs/${CURRENT_TEST:-test}.log" 2>/dev/null
     fi
+    # [Windows] Git Bash's ps -W shows no arguments, so the search below never found a
+    # DRAW there - and cost ~0.3 s a test (ps + awk + grep). draw_settle above has
+    # already waited for the window to go.
+    [[ "${QA_OS:-}" == Windows ]] && return 0
     local pid _me=$$
     # Only DRAWs the harness launched (they all run with --config $QA_CFG), never
     # the user's own DRAW from the same checkout - matching "$DRAW_BIN" alone
@@ -949,12 +967,14 @@ adapter_window_title() {
 # error (FatalError stashes it and RESUME NEXTs), leaving only a report here.
 # NOTE: a crash that recurs inside the render loop never flushes a report file, so
 # this trap alone is incomplete — see adapter_console_log below.
+adapter_crashlog_dir_v() { ADAPTER_OUT=$QA_CRASH_DIR; }
 adapter_crashlog_dir() { echo "$QA_CRASH_DIR"; }   # this run's own (DRAW_CRASH_DIR, above)
 
 # adapter_console_log → the per-launch capture of DRAW's $CONSOLE output (set in
 # draw_launch). The runner's crash check greps it for QB64 runtime-error lines,
 # which ARE emitted even when no report file is written (e.g. render-loop crashes
 # like the wand-drag "Memory region out of range" #300). Empty until first launch.
+adapter_console_log_v() { ADAPTER_OUT=${DRAW_CONSOLE_LOG:-}; }
 adapter_console_log() { echo "${DRAW_CONSOLE_LOG:-}"; }
 
 # ── --jobs N: what keeps N DRAWs apart (core/parallel.sh) ────────────────────

@@ -89,12 +89,22 @@ skip() { log "${YELLOW}  ~ SKIP${RESET} — $*"; SKIP=$(( SKIP + 1 )); }
 # Some apps survive a runtime error (DRAW's FatalError stashes it and RESUME
 # NEXTs), so the process stays up and assert_no_crash still passes. The only
 # trace is a report file. Snapshot before each test, diff after.
+# _crash_count -> _CRASH_N files in CRASH_LOG_DIR, _CRASH_B bytes of its *.log (a
+# process only when there are logs to measure - nearly never)
+_crash_count() {
+    local _a=("$CRASH_LOG_DIR"/*) _l=("$CRASH_LOG_DIR"/*.log)
+    [[ -e "${_a[0]}" ]] || _a=()
+    [[ -e "${_l[0]}" ]] || _l=()
+    _CRASH_N=${#_a[@]}; _CRASH_B=0
+    (( ${#_l[@]} )) && _CRASH_B=$(cat "${_l[@]}" 2>/dev/null | wc -c)
+    return 0
+}
 _crash_snapshot() {
-    CRASH_LOG_DIR="$(adapter_crashlog_dir 2>/dev/null || echo "")"
+    if declare -F adapter_crashlog_dir_v >/dev/null; then adapter_crashlog_dir_v; CRASH_LOG_DIR=$ADAPTER_OUT
+    else CRASH_LOG_DIR="$(adapter_crashlog_dir 2>/dev/null || echo "")"; fi
     [[ -z "$CRASH_LOG_DIR" ]] && { CRASH_N_BEFORE=0; CRASH_B_BEFORE=0; return; }
-    mkdir -p "$CRASH_LOG_DIR" 2>/dev/null
-    CRASH_N_BEFORE=$(ls -1 "$CRASH_LOG_DIR" 2>/dev/null | wc -l)
-    CRASH_B_BEFORE=$(cat "$CRASH_LOG_DIR"/*.log 2>/dev/null | wc -c)
+    [[ -d "$CRASH_LOG_DIR" ]] || mkdir -p "$CRASH_LOG_DIR" 2>/dev/null
+    _crash_count; CRASH_N_BEFORE=$_CRASH_N; CRASH_B_BEFORE=$_CRASH_B
 }
 
 # Fails if a crash report appeared OR grew since _crash_snapshot.
@@ -108,11 +118,19 @@ assert_no_crash_log() {
     # This catches errors the crash-report-dir snapshot below is structurally blind
     # to, so it runs FIRST.
     if declare -F adapter_console_log >/dev/null; then
-        local clog; clog="$(adapter_console_log 2>/dev/null || echo "")"
+        local clog _cl=() _ca=""
+        if declare -F adapter_console_log_v >/dev/null; then adapter_console_log_v; clog=$ADAPTER_OUT
+        else clog="$(adapter_console_log 2>/dev/null || echo "")"; fi
+        # looked at in bash first (a grep per test was ~100 ms on Windows); grep only
+        # for the report.
         # -a: a stray byte in the app's output made grep call the log binary, and the
         # report read "Binary file ... matches" instead of the error (thinkpad, 2026-12-16);
         # the line after it too (QB64-PE prints "Line N (in FILE)", then the message)
-        if [[ -n "$clog" && -f "$clog" ]] && grep -aqiE 'Runtime error|Memory region out of range|Subscript out of range' "$clog"; then
+        if [[ -n "$clog" && -s "$clog" ]]; then
+            mapfile -t _cl < "$clog"; printf -v _ca '%s\n' "${_cl[@]}"; _ca=${_ca,,}
+            [[ "$_ca" == *"runtime error"* || "$_ca" == *"memory region out of range"* || "$_ca" == *"subscript out of range"* ]] || _ca=""
+        fi
+        if [[ -n "$_ca" ]]; then
             local hit; hit=$(grep -aiE -A1 'Runtime error|Memory region out of range|Subscript out of range' "$clog" | head -2 | tr -cd '[:print:]\t\n' | tr '\n' ' ')
             fail "$label — app printed a runtime error: ${hit}"
             return
@@ -121,8 +139,7 @@ assert_no_crash_log() {
 
     [[ -z "${CRASH_LOG_DIR:-}" ]] && { pass "$label"; return; }
     local n b
-    n=$(ls -1 "$CRASH_LOG_DIR" 2>/dev/null | wc -l)
-    b=$(cat "$CRASH_LOG_DIR"/*.log 2>/dev/null | wc -c)
+    _crash_count; n=$_CRASH_N; b=$_CRASH_B
     if [[ "$n" -gt "${CRASH_N_BEFORE:-0}" ]]; then
         fail "$label — new crash report: $(ls -1t "$CRASH_LOG_DIR" 2>/dev/null | head -1)"
     elif [[ "$b" -gt "${CRASH_B_BEFORE:-0}" ]]; then
@@ -134,7 +151,7 @@ assert_no_crash_log() {
 
 # ── ETA (per-test duration history) ───────────────────────────────────────────
 _record_duration() {
-    mkdir -p "$RESULTS_DIR"
+    [[ -d "$RESULTS_DIR" ]] || mkdir -p "$RESULTS_DIR"
     printf '%s\t%s\n' "$1" "$2" >> "$DURATIONS_FILE"
 }
 
@@ -157,28 +174,43 @@ _ledger_durations() {   # once per run: the ledger's medians -> a file _eta_for 
     mkdir -p "$RESULTS_DIR"
     "$py" "${QA_HARNESS_ROOT:-.}/bin/qa-stats" durations > "$_LEDGER_DUR" 2>/dev/null || : > "$_LEDGER_DUR"
 }
-_eta_for() {
-    local name=$1 def=${2:-20} med=""
-    if [[ -f "$DURATIONS_FILE" ]]; then
-        med=$(awk -F'\t' -v n="$name" '
-            $1==n { a[c++]=$2 }
+# The medians are worked out once per run with one awk (an awk per test was
+# seconds of start-up on Windows): _eta_load fills _QA_MED (this folder's
+# durations.tsv) and _QA_LMED (the ledger's).
+declare -gA _QA_MED=() _QA_LMED=()
+_QA_ETA_LOADED=""
+_eta_load() {
+    [[ -n "$_QA_ETA_LOADED" ]] && return 0
+    _QA_ETA_LOADED=1
+    local n v
+    if [[ -s "$DURATIONS_FILE" ]]; then
+        while IFS=$'\t' read -r n v; do [[ -n "$n" ]] && _QA_MED[$n]=$v; done < <(awk -F'\t' '
+            NF >= 2 { k = ++c[$1]; a[$1, k] = $2 }
             END {
-                if (c==0) exit
-                s=(c>10)?c-10:0; m=0
-                for (i=s;i<c;i++) v[m++]=a[i]
-                for (i=0;i<m;i++) for (j=i+1;j<m;j++) if (v[j]+0<v[i]+0){t=v[i];v[i]=v[j];v[j]=t}
-                print (m%2) ? v[int(m/2)] : int((v[int(m/2)-1]+v[int(m/2)])/2)
+                for (n in c) {
+                    k = c[n]; s = (k > 10) ? k - 10 : 0; m = 0
+                    for (i = s + 1; i <= k; i++) v[m++] = a[n, i]
+                    for (i = 0; i < m; i++) for (j = i + 1; j < m; j++) if (v[j] + 0 < v[i] + 0) { t = v[i]; v[i] = v[j]; v[j] = t }
+                    print n "\t" ((m % 2) ? v[int(m / 2)] : int((v[int(m / 2) - 1] + v[int(m / 2)]) / 2))
+                }
             }' "$DURATIONS_FILE")
     fi
-    if [[ -z "$med" ]]; then
-        _ledger_durations
-        med=$(awk -F'\t' -v n="$name" '$1==n {print $2; exit}' "$_LEDGER_DUR" 2>/dev/null)
+    _ledger_durations
+    if [[ -s "$_LEDGER_DUR" ]]; then
+        while IFS=$'\t' read -r n v; do [[ -n "$n" && -z "${_QA_LMED[$n]+x}" ]] && _QA_LMED[$n]=$v; done < "$_LEDGER_DUR"
     fi
-    [[ -n "$med" ]] && echo "$med" || echo "$def"
+    return 0
 }
+# _eta_for_v NAME [DEFAULT] -> _QA_ETA
+_eta_for_v() {
+    _eta_load
+    _QA_ETA=${_QA_MED[$1]:-${_QA_LMED[$1]:-${2:-20}}}
+}
+_eta_for() { _eta_for_v "$@"; echo "$_QA_ETA"; }
 
 # _fmt_secs N → "m:ss"
 _fmt_secs() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
+_fmt_secs_v() { printf -v _FS '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }   # -> _FS
 
 # ── Live status (queryable while a suite runs) ────────────────────────────────
 # A JSON string literal (escapes \ and ").
@@ -224,32 +256,37 @@ _register_results_dir() {
 _write_status() {
     local phase=$1 i=$2 total=$3 curname=$4 elapsed=$5 remaining=$6
     [[ "$phase" == "done" ]] && _QA_DONE=1
-    mkdir -p "$RESULTS_DIR"
-    local now_epoch eta_epoch eta_clock
-    now_epoch=$(date +%s)
+    [[ -d "$RESULTS_DIR" ]] || mkdir -p "$RESULTS_DIR"
+    # (no process here: a date / mv / cp each was ~0.25 s a test on Windows. The
+    # files are written in place - a reader may catch one mid-write, and every
+    # reader of them already copes with a short or missing one.)
+    local now_epoch eta_epoch eta_clock json _fe _fr
+    printf -v now_epoch '%(%s)T' -1
     eta_epoch=$(( now_epoch + remaining ))
-    eta_clock=$(date -d "@$eta_epoch" '+%H:%M:%S' 2>/dev/null || echo "")
-    printf '{"phase":"%s","current":%d,"total":%d,"test":"%s","passed":%d,"failed":%d,"skipped":%d,"elapsed_s":%d,"remaining_s":%d,"eta_epoch":%d,"eta_clock":"%s","updated":%d%s}\n' \
+    printf -v eta_clock '%(%H:%M:%S)T' "$eta_epoch"
+    printf -v json '{"phase":"%s","current":%d,"total":%d,"test":"%s","passed":%d,"failed":%d,"skipped":%d,"elapsed_s":%d,"remaining_s":%d,"eta_epoch":%d,"eta_clock":"%s","updated":%d%s}\n' \
         "$phase" "$i" "$total" "$curname" "$PASS" "$FAIL" "$SKIP" \
-        "$elapsed" "$remaining" "$eta_epoch" "$eta_clock" "$now_epoch" "$_STATUS_META" \
-        > "$STATUS_JSON.tmp" && mv -f "$STATUS_JSON.tmp" "$STATUS_JSON"
-    [[ -n "$LOG_FILE" ]] && cp -f "$STATUS_JSON" "${LOG_FILE%.log}.json" 2>/dev/null   # this run's own record (qa-stats)
+        "$elapsed" "$remaining" "$eta_epoch" "$eta_clock" "$now_epoch" "$_STATUS_META"
+    printf '%s' "$json" > "$STATUS_JSON"
+    [[ -n "$LOG_FILE" ]] && printf '%s' "$json" > "${LOG_FILE%.log}.json" 2>/dev/null   # this run's own record (qa-stats)
     [[ "$phase" == "done" ]] && _qa_stats_ingest
+    _fmt_secs_v "$elapsed"; _fe=$_FS
+    _fmt_secs_v "$remaining"; _fr=$_FS
     { printf 'phase      %s\n'            "$phase"
       printf 'progress   %d/%d  %s\n'     "$i" "$total" "$curname"
       printf 'results    %d passed  %d failed  %d skipped\n' "$PASS" "$FAIL" "$SKIP"
-      printf 'elapsed    %s\n'            "$(_fmt_secs "$elapsed")"
-      printf 'remaining  ~%s\n'           "$(_fmt_secs "$remaining")"
+      printf 'elapsed    %s\n'            "$_fe"
+      printf 'remaining  ~%s\n'           "$_fr"
       printf 'eta        ~%s\n'           "${eta_clock:-?}"
-    } > "$STATUS_TXT.tmp" && mv -f "$STATUS_TXT.tmp" "$STATUS_TXT"
+    } > "$STATUS_TXT"
     log "PROGRESS ${i}/${total} test=${curname} passed=${PASS} failed=${FAIL} elapsed=${elapsed}s remaining=${remaining}s eta=${eta_clock:-?} phase=${phase}"
 }
 
 # _suffix_eta START0 → sum of _TEST_ETA[] from 0-based START0 to end (seconds).
-_suffix_eta() {
-    local s=0 j
-    for (( j=$1; j<${#_TEST_ETA[@]}; j++ )); do s=$(( s + ${_TEST_ETA[j]:-0} )); done
-    echo "$s"
+_suffix_eta() { _suffix_eta_v "$1"; echo "$_QA_SUF"; }
+_suffix_eta_v() {   # -> _QA_SUF
+    local j; _QA_SUF=0
+    for (( j=$1; j<${#_TEST_ETA[@]}; j++ )); do _QA_SUF=$(( _QA_SUF + ${_TEST_ETA[j]:-0} )); done
 }
 
 # ── test runner ───────────────────────────────────────────────────────────────
@@ -257,24 +294,49 @@ _suffix_eta() {
 # a test written for one OS's behaviour (a key only one keyboard layer sends, a
 # driver gap, a native dialog) is SKIPPED elsewhere with the reason, instead of
 # failing there and being listed in known-failures. Names: linux, macos, windows.
-_os_skip_reason() {
-    local line os want w hit=0 neg=0
-    line=$(sed -n '2,40{ s/^#[[:space:]]*QA-OS:[[:space:]]*//p; }' "$1" | head -1)
+# Test-file header lookups without a process each (on Windows every sed / grep is
+# ~70-100 ms, and a test made a dozen): the file is read once per test.
+_QA_TL_FILE=""
+_qa_test_lines() {
+    [[ "$_QA_TL_FILE" == "$1" ]] && return 0
+    _QA_TL=(); [[ -r "$1" ]] && mapfile -t _QA_TL < "$1"
+    _QA_TL_FILE=$1
+}
+# _qa_header FILE ERE [FROM [TO [i]]] - is a line FROM..TO (1-based; default the
+# whole file) matching ERE? 0 with BASH_REMATCH set by the first one, else 1.
+# i: match the line lowercased (write ERE in lowercase).
+_qa_header() {
+    local re=$2 from=${3:-1} to=${4:-0} ci=${5:-} n l
+    _qa_test_lines "$1"
+    n=${#_QA_TL[@]}; (( to == 0 || to > n )) && to=$n
+    for (( l = from - 1; l < to; l++ )); do
+        if [[ -n "$ci" ]]; then [[ "${_QA_TL[l],,}" =~ $re ]] && return 0
+        else [[ "${_QA_TL[l]}" =~ $re ]] && return 0; fi
+    done
+    return 1
+}
+
+_os_skip_reason() {   # -> _QA_SKIPWHY ("" = runs here)
+    local line="" os w hit=0 neg=0
+    _QA_SKIPWHY=""
+    _qa_header "$1" '^#[[:space:]]*QA-OS:[[:space:]]*(.*)' 2 40 && line=${BASH_REMATCH[1]}
     line=${line%%#*}; line=${line%"${line##*[![:space:]]}"}   # (a comment after the systems)
     [[ -z "$line" ]] && return 0
-    os=$(tr '[:upper:]' '[:lower:]' <<< "${QA_OS:-Linux}"); os=${os%% *}
-    for w in $(tr '[:upper:],' '[:lower:] ' <<< "$line"); do
+    os=${QA_OS:-Linux}; os=${os,,}; os=${os%% *}
+    w=${line,,}
+    for w in ${w//,/ }; do
         [[ "$w" == "#"* ]] && break
         if [[ "$w" == !* ]]; then neg=1; [[ "${w#!}" == "$os" ]] && hit=1
         else [[ "$w" == "$os" ]] && hit=1; fi
     done
-    if (( neg )); then (( hit )) && echo "QA-OS: not on ${QA_OS:-Linux} ($line)"
-    else (( hit )) || echo "QA-OS: ${line} only"; fi
+    if (( neg )); then (( hit )) && _QA_SKIPWHY="QA-OS: not on ${QA_OS:-Linux} ($line)"
+    else (( hit )) || _QA_SKIPWHY="QA-OS: ${line} only"; fi
+    return 0
 }
 
 run_test_file() {
     local test_file=$1
-    local name; name=$(basename "$test_file" .sh)
+    local name=${test_file##*/}; name=${name%.sh}
     CURRENT_TEST="$name"
     [[ "${QA_PROFILE:-0}" == 1 ]] && qa_profile_begin "$name"
     LAST_FAIL_MSG=""
@@ -298,10 +360,16 @@ run_test_file() {
 
     # Check for SKIP marker: first non-shebang comment starting with "# SKIP:"
     local skip_reason
-    skip_reason=$(sed -n '2,5{ s/^# SKIP: *//p; }' "$test_file" | head -1)
-    [[ -z "$skip_reason" ]] && skip_reason=$(_os_skip_reason "$test_file")
-    # the adapter's own rules (DRAW: a test written for one DISPLAY_SCALE)
-    if [[ -z "$skip_reason" ]] && declare -F adapter_skip_reason >/dev/null; then skip_reason=$(adapter_skip_reason "$test_file"); fi
+    _QA_TL_FILE=""   # (re-read: a file may change between runs of the same name)
+    skip_reason=""
+    _qa_header "$test_file" '^# SKIP: *(.*)' 2 5 && skip_reason=${BASH_REMATCH[1]}
+    [[ -z "$skip_reason" ]] && { _os_skip_reason "$test_file"; skip_reason=$_QA_SKIPWHY; }
+    # the adapter's own rules (DRAW: a test written for one DISPLAY_SCALE);
+    # adapter_skip_reason_v sets ADAPTER_OUT (no subshell)
+    if [[ -z "$skip_reason" ]]; then
+        if declare -F adapter_skip_reason_v >/dev/null; then adapter_skip_reason_v "$test_file"; skip_reason=$ADAPTER_OUT
+        elif declare -F adapter_skip_reason >/dev/null; then skip_reason=$(adapter_skip_reason "$test_file"); fi
+    fi
     if [[ -n "$skip_reason" ]]; then
         skip "$name — $skip_reason"
         log "  ${YELLOW}  Run manually: bin/qa --adapter <adapter> $TESTS_DIR/$name.sh${RESET}"
@@ -321,7 +389,7 @@ run_test_file() {
     if declare -F adapter_pre_launch >/dev/null; then adapter_pre_launch "$test_file"; fi
     # `# QA-SYNC: off` - this test's waits sleep their full time (see qa_settle)
     QA_SYNC_OFF=0
-    grep -qiE '^[[:space:]]*#[[:space:]]*QA-SYNC:[[:space:]]*off' "$test_file" 2>/dev/null && QA_SYNC_OFF=1
+    _qa_header "$test_file" '^[[:space:]]*#[[:space:]]*qa-sync:[[:space:]]*off' 1 0 i && QA_SYNC_OFF=1
     _crash_snapshot
     QA_SYNC_SAVED_US=0; QA_SETTLE_N=0; QA_SETTLE_CAPPED=0
     # flight recorder (QA_VIDEO=0: off): film the test, keep it only if it fails
@@ -338,7 +406,7 @@ run_test_file() {
     # `# QA-LAUNCH: self` - the test starts the app itself (its own arguments,
     # files it makes first): no launch here for it to quit straight away
     # (QA_SELF_LAUNCH=0: ignore the header - the A/B check that a test starts the same)
-    if [[ "${QA_SELF_LAUNCH:-1}" != 0 ]] && grep -qiE '^[[:space:]]*#[[:space:]]*QA-LAUNCH:[[:space:]]*self' "$test_file" 2>/dev/null; then
+    if [[ "${QA_SELF_LAUNCH:-1}" != 0 ]] && _qa_header "$test_file" '^[[:space:]]*#[[:space:]]*qa-launch:[[:space:]]*self' 1 0 i; then
         dbg "QA-LAUNCH: self - $name starts the app itself"
         if declare -F adapter_self_launch >/dev/null; then adapter_self_launch; fi
     else
@@ -408,7 +476,8 @@ _qa_foreign_check() {
     FOREIGN_SEEN=""
     declare -F driver_foreign_windows >/dev/null || return 0
     local list hw left shot exe cls title
-    list=$(driver_foreign_windows)
+    if declare -F driver_foreign_windows_v >/dev/null; then driver_foreign_windows_v; list=$DRIVER_OUT
+    else list=$(driver_foreign_windows); fi
     [[ -n "$list" ]] || return 0
     shot="$SCREENSHOTS_DIR/FOREIGN-${CURRENT_TEST:-run}-$$.png"
     driver_capture_full "$shot" >/dev/null 2>&1 || shot="(no screenshot)"
@@ -432,6 +501,7 @@ _qa_foreign_check() {
 # (QA_ABORT_REASON from whoever bailed out, else the exit code).
 _qa_on_exit() {
     local rc=$? reason
+    rm -f "${TMPDIR:-/tmp}/qa-state.$$" "${TMPDIR:-/tmp}/qa-parse.$$" 2>/dev/null
     adapter_quit
     declare -F driver_run_end >/dev/null && driver_run_end
     [[ "${_QA_DONE:-0}" -eq 1 || ! -f "$STATUS_JSON" ]] && return
@@ -457,10 +527,10 @@ _qa_on_exit() {
 QA_TEST_TIMEOUT=${QA_TEST_TIMEOUT:-600}
 _STATE_VARS="PASS FAIL SKIP LAST_FAIL_MSG SNAP_SEQ QA_SYNC_SAVED_US QA_SETTLE_N QA_SETTLE_CAPPED"
 
-_test_timeout_for() {
-    local t
-    t=$(sed -n '2,40{ s/^# QA-TIMEOUT: *\([0-9][0-9]*\).*/\1/p; }' "$1" | head -1)
-    echo "${t:-$QA_TEST_TIMEOUT}"
+_test_timeout_for() {   # -> _QA_LIMIT
+    _QA_LIMIT=$QA_TEST_TIMEOUT
+    _qa_header "$1" '^# QA-TIMEOUT: *([0-9]+)' 2 40 && _QA_LIMIT=${BASH_REMATCH[1]}
+    return 0
 }
 
 _kill_tree() {   # _kill_tree PID [SIG] - children first, then the pid
@@ -471,14 +541,21 @@ _kill_tree() {   # _kill_tree PID [SIG] - children first, then the pid
 
 _run_test_guarded() {
     local test_file=$1 name=$2 limit state tpid t0 timed_out=0 fail0=$FAIL
-    limit=$(_test_timeout_for "$test_file")
+    _test_timeout_for "$test_file"; limit=$_QA_LIMIT
     # a script that does not parse never ran: a FAIL, not a quiet pass
-    local perr
-    if ! perr=$(bash -n "$test_file" 2>&1); then
-        fail "$name — the test script does not parse: $(head -3 <<< "$perr" | tr '\n' ' ')"
+    # (parsed as a function body - no process: a bash -n was ~150 ms on Windows)
+    local perr="${TMPDIR:-/tmp}/qa-parse.$$" _pl=() _body
+    _qa_test_lines "$test_file"; printf -v _body '%s\n' "${_QA_TL[@]}"
+    if ! eval "_qa_parse_check() {
+$_body
+}" 2>"$perr"; then
+        mapfile -t -n 3 _pl < "$perr"
+        fail "$name — the test script does not parse: ${_pl[*]}"
         return
     fi
-    state=$(mktemp "${TMPDIR:-/tmp}/qa-state.XXXXXX")
+    unset -f _qa_parse_check
+    state="${TMPDIR:-/tmp}/qa-state.$$"
+    : > "$state"
     (
         # _QA_RC / _QA_DONE: how the script ended. It reaching its last line
         # (or a deliberate 'exit 0') is a normal end; anything else - an unbound
@@ -501,14 +578,14 @@ _run_test_guarded() {
             _kill_tree "$tpid" KILL
             break
         fi
-        sleep 0.2
+        sleep 0.05
     done
     wait "$tpid" 2>/dev/null
     # back into the runner's globals (declare -p output would be local in here)
     # shellcheck disable=SC1090
     local _QA_RC=0 _QA_DONE=1
-    [[ -s "$state" ]] && source <(sed 's/^declare /declare -g /' "$state")
-    rm -f "$state"
+    local _st=""
+    [[ -s "$state" ]] && { IFS= read -r -d '' _st < "$state"; _st=$'\n'$_st; eval "${_st//$'\n'declare /$'\n'declare -g }"; }
     if (( timed_out )); then
         fail "$name — TIMED OUT after ${limit}s (killed; the run goes on). Raise it with '# QA-TIMEOUT: <s>' if the test is legitimately long"
     elif [[ "$_QA_DONE" != 1 && "${_QA_RC:-0}" != 0 ]]; then
@@ -768,20 +845,21 @@ qa_main() {
     _ledger_durations   # (here, not in _eta_for's $(...): a subshell would redo it each test)
     local _ETA_TOTAL=0 _ETA_ROWS="" _nm _e f
     _TEST_ETA=()   # per-test seconds, parallel to TEST_FILES (0 = cached-skip)
+    local _row _now
     for f in "${TEST_FILES[@]}"; do
-        _nm=$(basename "$f" .sh)
+        _nm=${f##*/}; _nm=${_nm%.sh}
         if [[ $RERUN_PASSED -eq 0 ]] && grep -qxF "$_nm" "$PASSED_CACHE" 2>/dev/null; then
             _TEST_ETA+=(0)
-            _ETA_ROWS+=$(printf '   %-30s %8s  (cached — skip)\n' "$_nm" "-")
+            printf -v _row '   %-30s %8s  (cached — skip)' "$_nm" "-"
         else
-            _e=$(_eta_for "$_nm")
+            _eta_for_v "$_nm"; _e=$_QA_ETA
             _TEST_ETA+=("$_e")
             _ETA_TOTAL=$(( _ETA_TOTAL + _e ))
-            _ETA_ROWS+=$(printf '   %-30s %8s\n' "$_nm" "$(_fmt_secs "$_e")")
+            _fmt_secs_v "$_e"; printf -v _row '   %-30s %8s' "$_nm" "$_FS"
         fi
-        _ETA_ROWS+=$'\n'
+        _ETA_ROWS+=$_row$'\n'
     done
-    local _ETA_DONE; _ETA_DONE=$(date -d "+${_ETA_TOTAL} seconds" '+%H:%M:%S' 2>/dev/null)
+    local _ETA_DONE; printf -v _now '%(%s)T' -1; printf -v _ETA_DONE '%(%H:%M:%S)T' $(( _now + _ETA_TOTAL ))
     if [[ $CALIBRATE -eq 0 ]]; then
         log ""
         log "${CYAN}ETA — ${#TEST_FILES[@]} test(s), est. total $(_fmt_secs "$_ETA_TOTAL")${_ETA_DONE:+, done ~${_ETA_DONE}}${RESET}"
@@ -829,9 +907,10 @@ qa_main() {
     fi
     for f in "${TEST_FILES[@]}"; do
         if [[ "$f" == "$LAST_TEST_FILE" ]]; then KEEP_OPEN=$ORIG_KEEP_OPEN; else KEEP_OPEN=0; fi
-        _name=$(basename "$f" .sh)
+        _name=${f##*/}; _name=${_name%.sh}
+        _suffix_eta_v "$_i"
         _write_status running $(( _i + 1 )) "$_TOTAL" "$_name" \
-            $(( SECONDS - RUN_T0 )) "$(_suffix_eta "$_i")"
+            $(( SECONDS - RUN_T0 )) "$_QA_SUF"
         run_test_file "$f"
         _i=$(( _i + 1 ))
         # Between-test cleanup hook: gives the adapter a chance to make sure the

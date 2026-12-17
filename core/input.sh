@@ -14,6 +14,13 @@
 # itself is one atomic sequence and is not held apart.
 QA_DBLCLICK_GAP=${QA_DBLCLICK_GAP:-0.4}
 _QA_LAST_PRESS=""   # "us x y button"
+# _qa_to_screen_v VX VY -> _QTS "X Y" (adapter_to_screen_v: no subshell - a fork a
+# click was ~65 ms on Windows)
+_qa_to_screen_v() {
+    if declare -F adapter_to_screen_v >/dev/null; then adapter_to_screen_v "$1" "$2"; _QTS=$ADAPTER_OUT
+    else _QTS=$(adapter_to_screen "$1" "$2"); fi
+}
+
 _qa_press_gap() { # SCREEN_X SCREEN_Y BUTTON
     [[ -z "${EPOCHREALTIME:-}" || -z "$_QA_LAST_PRESS" ]] && return 0
     local t x y b now left dx dy
@@ -41,7 +48,7 @@ _qa_press_note() { [[ -n "${EPOCHREALTIME:-}" ]] && _QA_LAST_PRESS="${EPOCHREALT
 click() {
     local x=$1 y=$2 btn=${3:-1} ax ay
     _qa_pre_input
-    read -r ax ay <<< "$(adapter_to_screen "$x" "$y")"
+    _qa_to_screen_v "$x" "$y"; read -r ax ay <<< "$_QTS"
     dbg "click vp=($x,$y) abs=($ax,$ay) btn=$btn"
     _qa_press_gap "$ax" "$ay" "$btn"
     driver_input_move "$ax" "$ay"
@@ -73,7 +80,7 @@ middle_click() { click "$1" "$2" 2; }
 double_click() {
     local ax ay
     _qa_pre_input
-    read -r ax ay <<< "$(adapter_to_screen "$1" "$2")"
+    _qa_to_screen_v "$1" "$2"; read -r ax ay <<< "$_QTS"
     _qa_press_gap "$ax" "$ay" 1   # a click just before on this spot + this pair = a triple
     driver_input_move "$ax" "$ay"; sleep 0.05
     # one atomic sequence with exact pauses: the app's double-click window (DRAW:
@@ -92,8 +99,8 @@ double_click() {
 drag() {
     local x1=$1 y1=$2 x2=$3 y2=$4 btn=${5:-1} ax1 ay1 ax2 ay2
     _qa_pre_input
-    read -r ax1 ay1 <<< "$(adapter_to_screen "$x1" "$y1")"
-    read -r ax2 ay2 <<< "$(adapter_to_screen "$x2" "$y2")"
+    _qa_to_screen_v "$x1" "$y1"; read -r ax1 ay1 <<< "$_QTS"
+    _qa_to_screen_v "$x2" "$y2"; read -r ax2 ay2 <<< "$_QTS"
     dbg "drag vp=($x1,$y1)→($x2,$y2) abs=($ax1,$ay1)→($ax2,$ay2) btn=$btn"
     _qa_press_gap "$ax1" "$ay1" "$btn"
     driver_input_move "$ax1" "$ay1"
@@ -119,7 +126,7 @@ drag() {
 hover() {
     local x=$1 y=$2 ax ay
     _qa_pre_input
-    read -r ax ay <<< "$(adapter_to_screen "$x" "$y")"
+    _qa_to_screen_v "$x" "$y"; read -r ax ay <<< "$_QTS"
     dbg "hover vp=($x,$y) abs=($ax,$ay)"
     driver_input_move "$ax" "$ay"
     sleep 0.05
@@ -132,7 +139,7 @@ hover() {
 mouse_down() {
     local x=$1 y=$2 btn=${3:-1} ax ay
     _qa_pre_input
-    read -r ax ay <<< "$(adapter_to_screen "$x" "$y")"
+    _qa_to_screen_v "$x" "$y"; read -r ax ay <<< "$_QTS"
     dbg "mouse_down vp=($x,$y) abs=($ax,$ay) btn=$btn"
     _qa_press_gap "$ax" "$ay" "$btn"
     driver_input_move "$ax" "$ay"
@@ -151,12 +158,12 @@ mouse_up() {
 
 # scroll_up / scroll_down at logical-pixel coords
 scroll_up() {
-    local ax ay; read -r ax ay <<< "$(adapter_to_screen "$1" "$2")"
+    local ax ay; _qa_to_screen_v "$1" "$2"; read -r ax ay <<< "$_QTS"
     _qa_pre_input; driver_input_move "$ax" "$ay"; sleep 0.05
     _qa_input_mark; driver_input_scroll up 1; sleep 0.05
 }
 scroll_down() {
-    local ax ay; read -r ax ay <<< "$(adapter_to_screen "$1" "$2")"
+    local ax ay; _qa_to_screen_v "$1" "$2"; read -r ax ay <<< "$_QTS"
     _qa_pre_input; driver_input_move "$ax" "$ay"; sleep 0.05
     _qa_input_mark; driver_input_scroll down 1; sleep 0.05
 }
@@ -220,7 +227,7 @@ key() {
 # in canvas snap regions. Logical (50,60) is an inert spot for DRAW.
 park_mouse() {
     local ax ay
-    read -r ax ay <<< "$(adapter_to_screen 50 60)"
+    _qa_to_screen_v 50 60; read -r ax ay <<< "$_QTS"
     dbg "park_mouse → abs ($ax,$ay)"
     driver_input_move "$ax" "$ay"
     sleep 0.05
@@ -375,8 +382,23 @@ raw_seq()      { driver_input_seq "$@"; }              # atomic: move X Y | down
 # any path a test hands the app through a FILE (a drop hook, a list) - Git Bash only
 # rewrites paths it sees as command-line arguments (2026-11-17: DRAW's drop tests
 # wrote /tmp/x.gif into the drop hook on Windows and nothing loaded).
-native_path() {
-    if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi
+native_path() { native_path_v "$1"; printf '%s\n' "$_NP"; }
+# native_path_v PATH -> _NP (no subshell; the Windows driver maps it without cygpath)
+native_path_v() {
+    if declare -F driver_native_path_v >/dev/null; then driver_native_path_v "$1"
+    elif command -v cygpath >/dev/null 2>&1; then _NP=$(cygpath -m "$1")
+    else _NP=$1; fi
+}
+
+# _qa_fresh_dir DIR - DIR exists and is empty. Already so: no process (a rm -rf +
+# mkdir per launch was ~200 ms on Windows, and the folders are nearly always empty).
+_qa_fresh_dir() {
+    if [[ -d "$1" ]]; then
+        local _e=("$1"/* "$1"/.[!.]* "$1"/..?*) _f
+        for _f in "${_e[@]}"; do [[ -e "$_f" || -L "$_f" ]] && { rm -rf "$1"; break; }; done
+        [[ -d "$1" ]] && return 0
+    fi
+    mkdir -p "$1"
 }
 
 # qa_pids_with_arg TEXT — PIDs of the processes whose command line contains TEXT (plain

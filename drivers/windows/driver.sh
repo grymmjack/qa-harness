@@ -86,6 +86,7 @@ _winpath_v() {
     esac
 }
 _winpath() { _winpath_v "$1"; echo "$_WP"; }
+driver_native_path_v() { _winpath_v "$1"; _NP=$_WP; }   # (= cygpath -m)
 
 driver_check_deps() {
     local missing=() cmd
@@ -166,8 +167,12 @@ driver_window_ready()    { return 0; }   # macOS-only need (see drivers/macos)
 # Message / error boxes up on the desktop that no test asked for (runner: before each
 # test and after a failing one). "hwnd<TAB>pid<TAB>exe<TAB>class<TAB>title" lines.
 driver_foreign_windows() { _io dialogs; [[ -n "$_IO_OUT" ]] && echo "$_IO_OUT"; return 0; }
+driver_foreign_windows_v() { DRIVER_OUT=""; _io dialogs && DRIVER_OUT=$_IO_OUT; return 0; }
 driver_close_window()    { _io close "$1"; }
 driver_window_bounds()   { _io client "$1"; echo "$_IO_OUT"; }   # the CLIENT area
+# (the same two without a subshell: -> DRIVER_OUT)
+driver_window_find_v()   { local p=""; [[ -n "${1:-}" ]] && { _winpid_v "$1"; p=$_WPID; }; DRIVER_OUT=""; _io find "$p" "$2" && DRIVER_OUT=$_IO_OUT; }
+driver_window_bounds_v() { DRIVER_OUT=""; _io client "$1" && DRIVER_OUT=$_IO_OUT; }
 driver_window_key()      { _io_sync_note; _io activate "$1"; _io key "$2"; }
 
 # client rect of PID's window with TITLE (any window with TITLE if PID has none)

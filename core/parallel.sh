@@ -102,7 +102,7 @@ qa_par_run() {   # qa_par_run TEST_FILE...  (exits)
     for f in "${files[@]}"; do
         nm=$(basename "$f" .sh)
         if [[ $RERUN_PASSED -eq 0 ]] && grep -qxF "$nm" "$PASSED_CACHE" 2>/dev/null; then continue; fi
-        printf '%s\t%s\n' "$(_eta_for "$nm")" "$nm"
+        _eta_for_v "$nm"; printf '%s\t%s\n' "$_QA_ETA" "$nm"
     done | sort -t$'\t' -k1,1nr | cut -f2 > "$QA_QUEUE"
     n_total=$(wc -l < "$QA_QUEUE")
     (( n_total < JOBS )) && JOBS=$n_total
@@ -156,7 +156,7 @@ qa_par_run() {   # qa_par_run TEST_FILE...  (exits)
         _par_checks
         # left: the queue's estimates spread over the workers still running
         est=0
-        while IFS= read -r nm; do [[ -n "$nm" ]] && est=$(( est + $(_eta_for "$nm") )); done < "$QA_QUEUE"
+        while IFS= read -r nm; do [[ -n "$nm" ]] && { _eta_for_v "$nm"; est=$(( est + _QA_ETA )); }; done < "$QA_QUEUE"
         (( alive > 0 )) && est=$(( est / alive ))
         (( alive == 0 )) && break
         _write_status running $(( n_done + 1 > n_total ? n_total : n_done + 1 )) "$n_total" "$(_par_current)" $(( SECONDS - t0 )) "$est"

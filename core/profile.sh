@@ -19,7 +19,7 @@ _PROF_D=0
 _PROF_FILE=""
 # Not wrapped: called by the wrappers, or too small / too frequent to time, or they
 # read their own caller (FUNCNAME / caller) and a wrapper would shift it.
-_PROF_SKIP=" _prof_rec qa_profile_install qa_profile_begin log info warn dbg pass fail skip _json_str _fmt_secs _now _qa_scale _qa_sleep_raw driver_sleep sleep "
+_PROF_SKIP=" _prof_rec qa_profile_install qa_profile_begin log info warn dbg pass fail skip _json_str _fmt_secs _now _qa_scale _qa_scale_v _qa_sleep_raw driver_sleep sleep "
 
 _prof_rec() {   # _prof_rec NAME START CALLER
     [[ -n "$_PROF_FILE" ]] || return 0

@@ -31,14 +31,21 @@ _qa_pre_input_quick() {
 # _qa_scale → "SX SY": physical screen px per 1 logical px, derived from the one
 # place logical→screen is decided (the adapter). For DRAW this is DISPLAY_SCALE;
 # for a 1:1 adapter it is 1. Keeps the crop math app-agnostic in the core.
-_qa_scale() {
-    local ox oy x1 y1 sx sy
-    read -r ox oy < <(adapter_to_screen 0 0)
-    read -r x1 y1 < <(adapter_to_screen 1 1)
-    sx=$(( x1 - ox )); sy=$(( y1 - oy ))
-    [[ $sx -lt 1 ]] && sx=1
-    [[ $sy -lt 1 ]] && sy=1
-    echo "$sx $sy"
+_qa_scale() { _qa_scale_v; echo "$_QSX $_QSY"; }
+# _qa_scale_v -> _QSX _QSY (adapter_to_screen_v: no subshell)
+_qa_scale_v() {
+    local ox oy x1 y1
+    if declare -F adapter_to_screen_v >/dev/null; then
+        adapter_to_screen_v 0 0; read -r ox oy <<< "$ADAPTER_OUT"
+        adapter_to_screen_v 1 1; read -r x1 y1 <<< "$ADAPTER_OUT"
+    else
+        read -r ox oy < <(adapter_to_screen 0 0)
+        read -r x1 y1 < <(adapter_to_screen 1 1)
+    fi
+    _QSX=$(( x1 - ox )); _QSY=$(( y1 - oy ))
+    (( _QSX < 1 )) && _QSX=1
+    (( _QSY < 1 )) && _QSY=1
+    return 0
 }
 
 # ── capture orchestration (pixels come from the driver; core crops) ──────────
@@ -75,12 +82,12 @@ _capture_client_area() {
 # screenshot "label" — capture the whole client area. Sets SNAP_RESULT.
 screenshot() {
     local label=${1:-"shot"}
-    local ts; ts=$(date '+%H%M%S%3N')
+    local ts _ms; printf -v ts '%(%H%M%S)T' -1; _ms=${EPOCHREALTIME#*[.,]}; ts+=${_ms:0:3}
     SNAP_RESULT="$SCREENSHOTS_DIR/${label}-${ts}.png"
     _qa_focus
     sleep 0.15   # let the compositor finish compositing the frame
     if _capture_client_area "$SNAP_RESULT"; then
-        info "Screenshot → $(basename "$SNAP_RESULT")"
+        info "Screenshot → ${SNAP_RESULT##*/}"
     else
         warn "screenshot failed for '$label'"
         SNAP_RESULT=""
@@ -96,7 +103,7 @@ snap_region() {
 
     # Sub-region offsets (logical px → physical px within the client area).
     local sx sy
-    read -r sx sy < <(_qa_scale)
+    _qa_scale_v; sx=$_QSX; sy=$_QSY
     local rx=$(( vx * sx )) ry=$(( vy * sy )) rw=$(( vw * sx )) rh=$(( vh * sy ))
 
     dbg "snap_region vp=($vx,$vy ${vw}x${vh}) → px=($rx,$ry ${rw}x${rh}) label=$label"
@@ -157,7 +164,7 @@ _calibrate_region() {
     local name=$1 vx vy vw vh
     read -r vx vy vw vh <<< "${REGION_RECT[$name]}"
     local sx sy
-    read -r sx sy < <(_qa_scale)
+    _qa_scale_v; sx=$_QSX; sy=$_QSY
     local rx=$(( vx * sx )) ry=$(( vy * sy )) rw=$(( vw * sx )) rh=$(( vh * sy ))
     local ly=$(( ry > 26 ? ry - 8 : ry + rh + 22 ))
     local out="$CALIBRATE_DIR/${CURRENT_TEST:-test}-${name}.png" wintmp="/tmp/qa-cal-$$.png"
@@ -171,7 +178,7 @@ _calibrate_region() {
             "$out" 2>/dev/null
         rm -f "$wintmp"
     fi
-    [[ -f "$out" ]] && info "  📐 calibrate '$name' → $(basename "$out")${REGION_DESC[$name]:+  (${REGION_DESC[$name]})}"
+    [[ -f "$out" ]] && info "  📐 calibrate '$name' → ${out##*/}${REGION_DESC[$name]:+  (${REGION_DESC[$name]})}"
 }
 
 # region NAME VX VY VW VH [DESCRIPTION...]
@@ -260,6 +267,12 @@ _calibrate_ae() {
 # each pixel's distance (a pixel changed by 50% counts 0.5, by 3% counts 0.03), so a
 # faint stroke of 1404 changed pixels read as 40. Prints 99999 when the two cannot be
 # compared (a file missing, sizes differ). Alpha is ignored (screen snaps are opaque).
+# qa_px_diff_v A B [FUZZ%] -> _QPD (no subshell when the driver counts them itself)
+qa_px_diff_v() {
+    local fz=${3:-0}; fz=${fz%\%}
+    if declare -F driver_px_diff_v >/dev/null && driver_px_diff_v "$1" "$2" "$fz"; then _QPD=$DRIVER_OUT; return 0; fi
+    _QPD=$(qa_px_diff "$@")
+}
 qa_px_diff() {
     local a=$1 b=$2 fz=${3:-0} sa sb n
     fz=${fz%\%}
@@ -299,7 +312,7 @@ _emit_where_on_fail() {
     if [[ -f "$out" ]]; then
         local note="region '${region:-?}'"
         [[ -n "$region" && -n "${REGION_DESC[$region]:-}" ]] && note="$note — ${REGION_DESC[$region]}"
-        warn "  ↳ where it looked: $(basename "$out")  ($note)"
+        warn "  ↳ where it looked: ${out##*/}  ($note)"
     fi
 }
 
@@ -308,12 +321,12 @@ _emit_where_on_fail() {
 assert_regions_differ() {
     local f1=$1 f2=$2 msg=${3:-"region changed"}
     if [[ ! -f "$f1" ]] || [[ ! -f "$f2" ]]; then
-        fail "$msg — snapshot file missing (f1=$(basename "$f1") f2=$(basename "$f2"))"
+        fail "$msg — snapshot file missing (f1=${f1##*/} f2=${f2##*/})"
         return
     fi
     local diff_count
-    diff_count=$(qa_px_diff "$f1" "$f2" 2)
-    info "  [diff] count='${diff_count:-?}' f1=$(basename "$f1") f2=$(basename "$f2")"
+    qa_px_diff_v "$f1" "$f2" 2; diff_count=$_QPD
+    info "  [diff] count='${diff_count:-?}' f1=${f1##*/} f2=${f2##*/}"
     if [[ "$diff_count" == 99999 ]]; then
         fail "$msg — the snapshots cannot be compared (sizes differ?)"; _emit_where_on_fail "$f1" "$f2"; return
     fi
@@ -330,12 +343,12 @@ assert_regions_differ() {
 assert_regions_same() {
     local f1=$1 f2=$2 msg=${3:-"region unchanged"} tolerance=${4:-1500}
     if [[ ! -f "$f1" ]] || [[ ! -f "$f2" ]]; then
-        fail "$msg — snapshot file missing (f1=$(basename "$f1") f2=$(basename "$f2"))"
+        fail "$msg — snapshot file missing (f1=${f1##*/} f2=${f2##*/})"
         return
     fi
     local diff_count
-    diff_count=$(qa_px_diff "$f1" "$f2" 2)
-    info "  [diff] count='${diff_count:-?}' tol=$tolerance f1=$(basename "$f1") f2=$(basename "$f2")"
+    qa_px_diff_v "$f1" "$f2" 2; diff_count=$_QPD
+    info "  [diff] count='${diff_count:-?}' tol=$tolerance f1=${f1##*/} f2=${f2##*/}"
     if [[ "${diff_count:-0}" -le "$tolerance" ]] 2>/dev/null; then
         pass "$msg (${diff_count:-0} pixels differ, within tolerance $tolerance)"
     else
