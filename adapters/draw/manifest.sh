@@ -39,6 +39,10 @@ WINDOW_TITLE="DRAW v"
 # SPLASH_ENABLED is the factory 1: on mac / Windows they showed it on the real
 # screen (2026-12-16). A test that wants the splash: unset DRAW_NO_SPLASH there.
 export DRAW_NO_SPLASH=1
+# A native crash (SIGSEGV ...) ends DRAW with a backtrace on stderr and exit 128+N,
+# not the OS crash box: on the Mac one stayed over the canvas through the next run
+# (2026-12-17). DRAW's native/crash_exit.h; QA_SYNC runs get it anyway.
+export DRAW_CRASH_EXIT=1
 # Crash reports into this run's own folder (DRAW_CRASH_DIR), not the shared
 # <Desktop>/DRAW-log/DRAW-crash-logs: there a crash of one -j worker, another run
 # or a bisect build failed every test that was running beside it with "new crash
