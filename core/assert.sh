@@ -244,6 +244,22 @@ _calibrate_ae() {
     return 0
 }
 
+# qa_px_diff A B [FUZZ%] — how many pixels differ (some channel by more than FUZZ
+# percent, default 0). Not `compare -metric AE`: ImageMagick 7.1.2 made AE the sum of
+# each pixel's distance (a pixel changed by 50% counts 0.5, by 3% counts 0.03), so a
+# faint stroke of 1404 changed pixels read as 40. Prints 99999 when the two cannot be
+# compared (a file missing, sizes differ). Alpha is ignored (screen snaps are opaque).
+qa_px_diff() {
+    local a=$1 b=$2 fz=${3:-0} sa sb n
+    fz=${fz%\%}
+    sa=$(magick identify -format '%wx%h' "$a" 2>/dev/null) || sa=""
+    sb=$(magick identify -format '%wx%h' "$b" 2>/dev/null) || sb=""
+    if [[ -z "$sa" || "$sa" != "$sb" ]]; then echo 99999; return; fi
+    n=$(magick "$a" "$b" -alpha off -compose difference -composite -separate \
+        -evaluate-sequence max -threshold "${fz}%" -format '%[fx:round(mean*w*h)]' info: 2>/dev/null) || n=""
+    [[ "$n" =~ ^[0-9]+$ ]] && echo "$n" || echo 99999
+}
+
 # _parse_ae "compare output" — differing pixels as a plain integer.
 _parse_ae() {
     local n; n=$(_ae_number "$1")
@@ -282,10 +298,12 @@ assert_regions_differ() {
         fail "$msg — snapshot file missing (f1=$(basename "$f1") f2=$(basename "$f2"))"
         return
     fi
-    local diff_output diff_count
-    diff_output=$(compare -metric AE -fuzz 2% "$f1" "$f2" /dev/null 2>&1 || true)
-    diff_count=$(_parse_ae "$diff_output")
-    info "  [diff] raw='$diff_output' count='${diff_count:-?}' f1=$(basename "$f1") f2=$(basename "$f2")"
+    local diff_count
+    diff_count=$(qa_px_diff "$f1" "$f2" 2)
+    info "  [diff] count='${diff_count:-?}' f1=$(basename "$f1") f2=$(basename "$f2")"
+    if [[ "$diff_count" == 99999 ]]; then
+        fail "$msg — the snapshots cannot be compared (sizes differ?)"; _emit_where_on_fail "$f1" "$f2"; return
+    fi
     if [[ "${diff_count:-0}" -gt 0 ]] 2>/dev/null; then
         pass "$msg (${diff_count} pixels differ)"
     else
@@ -302,10 +320,9 @@ assert_regions_same() {
         fail "$msg — snapshot file missing (f1=$(basename "$f1") f2=$(basename "$f2"))"
         return
     fi
-    local diff_output diff_count
-    diff_output=$(compare -metric AE -fuzz 2% "$f1" "$f2" /dev/null 2>&1 || true)
-    diff_count=$(_parse_ae "$diff_output")
-    info "  [diff] raw='$diff_output' count='${diff_count:-?}' tol=$tolerance f1=$(basename "$f1") f2=$(basename "$f2")"
+    local diff_count
+    diff_count=$(qa_px_diff "$f1" "$f2" 2)
+    info "  [diff] count='${diff_count:-?}' tol=$tolerance f1=$(basename "$f1") f2=$(basename "$f2")"
     if [[ "${diff_count:-0}" -le "$tolerance" ]] 2>/dev/null; then
         pass "$msg (${diff_count:-0} pixels differ, within tolerance $tolerance)"
     else
