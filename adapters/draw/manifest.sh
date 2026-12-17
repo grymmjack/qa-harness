@@ -206,17 +206,23 @@ adapter_ensure_config() {
         fi
         base="$QA_USER_CFG"; ovr=_qa_user_overrides
     fi
-    cp "$base" "$QA_CFG"
-    local line key val
+    # one pass in bash (was a grep + sed per override: ~2 s a test under Git Bash):
+    # each override replaces every line of its key, the rest are appended in order
+    local line key out="" order=()
+    local -A ov=() used=()
     while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
         key=${line%%=*}
-        val=${line#*=}
-        if grep -q "^${key}=" "$QA_CFG"; then
-            sed -i "s|^${key}=.*|${key}=${val}|" "$QA_CFG"
-        else
-            echo "$line" >> "$QA_CFG"
-        fi
+        [[ -n "${ov[$key]+x}" ]] || order+=("$key")
+        ov[$key]=$line
     done < <($ovr)
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        key=${line%%=*}
+        if [[ "$line" == *=* && -n "${ov[$key]+x}" ]]; then out+=${ov[$key]}$'\n'; used[$key]=1
+        else out+=$line$'\n'; fi
+    done < "$base"
+    for key in "${order[@]}"; do [[ -n "${used[$key]+x}" ]] || out+=${ov[$key]}$'\n'; done
+    printf '%s' "$out" > "$QA_CFG"
     [[ $existed -eq 0 ]] && echo "Created QA config: $QA_CFG"
 }
 ADAPTER_CONFIG="$QA_CFG"
@@ -359,7 +365,12 @@ WIN_ABS_Y=""
 # draw-qa.sh _update_win_pos.
 _update_win_pos() {
     local ax ay w h
-    read -r ax ay w h < <(driver_window_bounds_by_title "$WINDOW_TITLE" "$DRAW_PID")
+    if declare -F driver_window_bounds_by_title_v >/dev/null; then   # (no subshell: Windows)
+        DRIVER_OUT=""; driver_window_bounds_by_title_v "$WINDOW_TITLE" "$DRAW_PID"
+        read -r ax ay w h <<< "$DRIVER_OUT"
+    else
+        read -r ax ay w h < <(driver_window_bounds_by_title "$WINDOW_TITLE" "$DRAW_PID")
+    fi
     if [[ -n "$ax" && -n "$ay" ]]; then
         WIN_ABS_X=$ax
         WIN_ABS_Y=$ay
@@ -387,9 +398,11 @@ _abs() { adapter_to_screen "$@"; }
 # X/Y = client origin; W/H = viewport × DISPLAY_SCALE (what the core crops to for
 # a full-window capture, matching draw-qa.sh _capture_client_area).
 adapter_window_bounds() {
+    adapter_window_bounds_v; echo "$ADAPTER_OUT"
+}
+adapter_window_bounds_v() {   # the same into ADAPTER_OUT (core: no subshell)
     _update_win_pos
-    echo "$WIN_ABS_X" "$(( WIN_ABS_Y + DECORATION_H ))" \
-         "$(( VIEWPORT_W * DISPLAY_SCALE ))" "$(( VIEWPORT_H * DISPLAY_SCALE ))"
+    ADAPTER_OUT="$WIN_ABS_X $(( WIN_ABS_Y + DECORATION_H )) $(( VIEWPORT_W * DISPLAY_SCALE )) $(( VIEWPORT_H * DISPLAY_SCALE ))"
 }
 
 # ── focus (lightweight — used by capture; no cursor jiggle) ──────────────────
@@ -407,6 +420,9 @@ draw_focus() {
         driver_window_focus "$DRAW_WID"
         return 0
     fi
+    # already in front (the driver can tell): nothing to activate or wait for - this
+    # runs before every input (Windows: 50 ms each, ~1.2 s a test)
+    declare -F driver_window_is_front >/dev/null && driver_window_is_front "$DRAW_WID" && return 0
     driver_window_activate "$DRAW_WID"
     sleep 0.05
 }
@@ -648,11 +664,13 @@ draw_launch() {
     DRAW_PID=$!
 
     info "Waiting for window (up to ${timeout}s) — PID=$DRAW_PID"
-    local i=0
-    while [[ $i -lt $(( timeout * 5 )) ]]; do
+    local i=0 wpoll=0.2 wn=5
+    # (Windows: a window lookup is a request to the qa-io server - poll finer)
+    [[ "${QA_OS:-}" == Windows ]] && { wpoll=0.05; wn=20; }
+    while [[ $i -lt $(( timeout * wn )) ]]; do
         DRAW_WID=$(driver_window_find "$DRAW_PID" "$WINDOW_TITLE")
         [[ -n "$DRAW_WID" ]] && break
-        sleep 0.2
+        sleep "$wpoll"
         i=$(( i + 1 ))
     done
 
@@ -667,8 +685,12 @@ draw_launch() {
     fi
     # Offscreen (our own Xvfb): no window manager - nothing to focus, park or
     # animate, so none of the waits for one.
+    # Windows: activation is synchronous (qa-io activate) and nothing animates the
+    # window into place - the geometry / settle waits below cover the rest (was
+    # 1 s of fixed sleeps a launch).
     local nowm=0
     [[ -n "${QA_IN_XVFB:-}" && "${QA_OS:-Linux}" == Linux ]] && nowm=1
+    [[ "${QA_OS:-}" == Windows ]] && nowm=1
     draw_focus
     (( nowm )) || sleep 0.3
     driver_window_activate "$DRAW_WID"
@@ -680,7 +702,7 @@ draw_launch() {
         info "Positioning window (Meta+Home)..."
         driver_input_seq key super+Home
         sleep 0.5   # let the WM finish the window animation
-    elif [[ "${QA_OS:-Linux}" != Linux ]]; then
+    elif [[ "${QA_OS:-Linux}" != Linux ]] && (( ! nowm )); then
         sleep 0.5
     fi
     # No WM: nothing waited above, and the window can still be QB64-PE's first
@@ -737,7 +759,7 @@ _launch_settled() {
     [[ "${QA_SYNC:-1}" == 0 || -z "${QA_SYNC_FILE:-}" ]] && return 1
     while (( SECONDS - t0 < limit )); do
         if [[ -s "$QA_SYNC_FILE" ]]; then
-            read -r f _ s _ <<< "$(od -An -tu4 -N16 "$QA_SYNC_FILE" 2>/dev/null)"
+            _qa_sync_get; read -r f _ s _ <<< "$_QS"
             if [[ -n "$f" ]] && (( f >= 10 && s >= 3 )); then
                 info "DRAW settled after $f frames"
                 return 0

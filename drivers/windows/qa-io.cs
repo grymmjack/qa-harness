@@ -11,9 +11,14 @@
 //                         window, a console / Terminal window titled cmd.exe), not PID's:
 //                         "hwnd<TAB>pid<TAB>exe<TAB>class<TAB>title"
 //   qa-io close HWND      press its OK / close it (WM_COMMAND IDOK, then WM_CLOSE)
-//   qa-io capture FILE.png              (the primary screen)
-//   qa-io find PID TITLE | title H | bounds H (frame) | client H (client area) | activate H | pid H
+//   qa-io capture FILE.png [X Y W H]    (the primary screen, or that rectangle of it)
+//   qa-io find PID TITLE | title H | bounds H (frame) | client H (client area) | activate H | front H | pid H
+//   qa-io winclient PID TITLE           client rect of PID's window with TITLE (any pid if none)
+//   qa-io sync FILE                     the first 4 uint32 of FILE (the app's frame record)
+//   qa-io pxdiff A B [FUZZ%]            pixels whose largest RGB difference is over FUZZ
+//   qa-io syncfile PATH                 (serve) key / click holds count the app's frames
 //   qa-io seq TOKENS... | scale
+//   qa-io serve [PARENT_PID]            run commands read from stdin, one a line (see Serve)
 //
 // Build (any Windows, .NET Framework 4):
 //   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /optimize /out:qa-io.exe /r:System.Drawing.dll qa-io.cs
@@ -64,6 +69,37 @@ static class QaIo {
     const uint KEYUP = 0x0002, SCANCODE = 0x0008, UNICODE = 0x0004, EXTENDED = 0x0001;
 
     static void Ms(int n) { Thread.Sleep(n); }
+    // where a command's output goes: stdout, or the reply being built in serve mode
+    static System.IO.TextWriter Out = Console.Out;
+
+    // ── holds that count the app's frames ────────────────────────────────────
+    // A key / button must be down while the app runs a frame (DRAW polls _KEYDOWN
+    // once a frame). Fixed holds of 60-200 ms covered a 13 fps idle frame; with the
+    // app's frame record (`syncfile PATH`, the harness's QA_SYNC_FILE) a hold ends
+    // once the app has run N frames since the event was sent - SendInput has queued
+    // it by then, so the second frame's event poll took it - and the old fixed time
+    // is the cap. Without the record: the fixed time.
+    static string SyncPath = null;
+    static bool Frames(out uint f) {
+        f = 0;
+        if (SyncPath == null) return false;
+        try {
+            using (var s = new System.IO.FileStream(SyncPath, System.IO.FileMode.Open, System.IO.FileAccess.Read,
+                                                   System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete)) {
+                var b = new byte[4]; if (s.Read(b, 0, 4) != 4) return false;
+                f = BitConverter.ToUInt32(b, 0); return true;
+            }
+        } catch { return false; }
+    }
+    static void Hold(int frames, int capMs) {
+        uint f0, f;
+        if (!Frames(out f0)) { Ms(capMs); return; }
+        var t = System.Diagnostics.Stopwatch.StartNew();
+        while (t.ElapsedMilliseconds < capMs) {
+            Ms(2);
+            if (!Frames(out f) || f < f0 || f - f0 >= frames) return;   // (a lower count: a new app instance)
+        }
+    }
     static void Send(INPUT i) { SendInput(1, new[] { i }, Marshal.SizeOf(typeof(INPUT))); }
 
     // ── mouse ────────────────────────────────────────────────────────────────
@@ -156,12 +192,13 @@ static class QaIo {
         return 0;
     }
     // same timing as the X11 driver: hold each modifier ~60ms, the base 200ms
+    // (frame-counted, capped at the X11 driver's timing: each modifier ~60 ms, the base 200 ms)
     static int KeyCombo(string combo) {
         var parts = combo.Split('+');
-        if (parts.Length == 1) { int r = KeyUpDown(parts[0], true); Ms(100); KeyUpDown(parts[0], false); Ms(50); return r; }
-        for (int k = 0; k < parts.Length - 1; k++) { if (!Mods.ContainsKey(parts[k])) { Console.Error.WriteLine("qa-io: not a modifier '" + parts[k] + "'"); return 2; } KeyUpDown(parts[k], true); Ms(60); }
-        Ms(60);
-        int res = KeyUpDown(parts[parts.Length - 1], true); Ms(200); KeyUpDown(parts[parts.Length - 1], false); Ms(40);
+        if (parts.Length == 1) { int r = KeyUpDown(parts[0], true); Hold(2, 100); KeyUpDown(parts[0], false); Ms(50); return r; }
+        for (int k = 0; k < parts.Length - 1; k++) { if (!Mods.ContainsKey(parts[k])) { Console.Error.WriteLine("qa-io: not a modifier '" + parts[k] + "'"); return 2; } KeyUpDown(parts[k], true); Hold(2, 60); }
+        Hold(1, 60);
+        int res = KeyUpDown(parts[parts.Length - 1], true); Hold(3, 200); KeyUpDown(parts[parts.Length - 1], false); Hold(1, 40);
         for (int k = parts.Length - 2; k >= 0; k--) KeyUpDown(parts[k], false);
         Ms(50);
         return res;
@@ -195,8 +232,18 @@ static class QaIo {
     // box left up - sits over the desktop and takes every click a test sends, so each
     // test after it fails "action had no effect" (thinkpad 2026-12-15, ~40 tests).
     static string ClassOf(IntPtr h) { var sb = new StringBuilder(256); GetClassName(h, sb, 256); return sb.ToString(); }
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder s, ref int n);
+    // (Process.GetProcessById().ProcessName lists every process each call: ~290 ms a scan)
     static string ExeOf(uint pid) {
-        try { return System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; } catch { return "?"; }
+        IntPtr h = OpenProcess(0x1000, false, pid);   // PROCESS_QUERY_LIMITED_INFORMATION
+        if (h == IntPtr.Zero) return "?";
+        try {
+            var sb = new StringBuilder(1024); int n = sb.Capacity;
+            if (!QueryFullProcessImageName(h, 0, sb, ref n)) return "?";
+            return System.IO.Path.GetFileNameWithoutExtension(sb.ToString());
+        } finally { CloseHandle(h); }
     }
     static int Dialogs(uint skip) {
         var lines = new List<string>();
@@ -217,7 +264,7 @@ static class QaIo {
             lines.Add(h.ToInt64() + "\t" + wp + "\t" + exe + "\t" + cls + "\t" + Title(h));
             return true;
         }, IntPtr.Zero);
-        foreach (var l in lines) Console.WriteLine(l);
+        foreach (var l in lines) Out.WriteLine(l);
         return lines.Count > 0 ? 0 : 1;
     }
     static int Close(IntPtr h) {
@@ -240,13 +287,64 @@ static class QaIo {
         Ms(80);
     }
 
-    static void Capture(string file) {
-        int w = GetSystemMetrics(0), h = GetSystemMetrics(1);
+    // the primary screen, or a rectangle of it: a region straight from the screen
+    // saves encoding a whole 4K PNG and an ImageMagick crop (~0.8 s a snap)
+    static void Capture(string file, int x, int y, int w, int h) {
+        if (w <= 0 || h <= 0) { x = 0; y = 0; w = GetSystemMetrics(0); h = GetSystemMetrics(1); }
         using (var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb))
         using (var g = Graphics.FromImage(bmp)) {
-            g.CopyFromScreen(0, 0, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
+            g.CopyFromScreen(x, y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
             bmp.Save(file, ImageFormat.Png);
         }
+    }
+    // pixels of A and B whose largest RGB difference is over FUZZ percent - what
+    // core/assert.sh qa_px_diff asks ImageMagick (3 magick runs, ~370 ms here); a
+    // size mismatch or an unreadable file is 99999, as there
+    static int PxDiff(string fa, string fb, double fuzz) {
+        long n = 0;
+        try {
+            using (var a = new Bitmap(fa)) using (var b = new Bitmap(fb)) {
+                if (a.Width != b.Width || a.Height != b.Height) { Out.WriteLine("99999"); return 0; }
+                var r = new Rectangle(0, 0, a.Width, a.Height);
+                var da = a.LockBits(r, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                var db = b.LockBits(r, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                try {
+                    int stride = da.Stride, len = stride * a.Height;
+                    var pa = new byte[len]; var pb = new byte[Math.Abs(db.Stride) * b.Height];
+                    Marshal.Copy(da.Scan0, pa, 0, len); Marshal.Copy(db.Scan0, pb, 0, pb.Length);
+                    double lim = fuzz / 100.0 * 255.0;
+                    for (int y = 0; y < a.Height; y++) {
+                        int o = y * stride;
+                        for (int x = 0; x < a.Width; x++, o += 4) {
+                            int d0 = Math.Abs(pa[o] - pb[o]), d1 = Math.Abs(pa[o + 1] - pb[o + 1]), d2 = Math.Abs(pa[o + 2] - pb[o + 2]);
+                            int m = d0 > d1 ? d0 : d1; if (d2 > m) m = d2;
+                            if (m > lim) n++;
+                        }
+                    }
+                } finally { a.UnlockBits(da); b.UnlockBits(db); }
+            }
+        } catch { Out.WriteLine("99999"); return 0; }
+        Out.WriteLine(n);
+        return 0;
+    }
+    static string ClientRect(IntPtr h) {
+        RECT r; POINT o = new POINT();
+        GetClientRect(h, out r); ClientToScreen(h, ref o);
+        return o.X + " " + o.Y + " " + (r.R - r.L) + " " + (r.B - r.T);
+    }
+    // the app's frame record (core/input.sh qa_settle): 4 little-endian uint32 - read
+    // here, a call to `od` a poll cost ~35 ms under Git Bash
+    static int SyncRead(string file) {
+        try {
+            using (var f = new System.IO.FileStream(file, System.IO.FileMode.Open, System.IO.FileAccess.Read,
+                                                   System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete)) {
+                var b = new byte[16]; int n = 0, k;
+                while (n < 16 && (k = f.Read(b, n, 16 - n)) > 0) n += k;
+                if (n < 16) return 1;
+                Out.WriteLine(BitConverter.ToUInt32(b, 0) + " " + BitConverter.ToUInt32(b, 4) + " " + BitConverter.ToUInt32(b, 8) + " " + BitConverter.ToUInt32(b, 12));
+                return 0;
+            }
+        } catch { return 1; }
     }
 
     static int Seq(string[] a, int s) {
@@ -269,38 +367,115 @@ static class QaIo {
     static int Main(string[] a) {
         try { SetProcessDpiAwareness(2); } catch { SetProcessDPIAware(); }
         if (a.Length < 1) { Console.Error.WriteLine("usage: qa-io CMD ... (see the header)"); return 2; }
+        if (a[0] == "serve") return Serve(a.Length > 1 ? a[1] : "");
+        return Run(a);
+    }
+
+    // ── serve ────────────────────────────────────────────────────────────────
+    // Starting qa-io.exe costs ~90 ms (and Git Bash's fork as much again); a test
+    // makes hundreds of calls. `qa-io serve` stays up for the whole run as a bash
+    // coprocess (drivers/windows/driver.sh _io): a request is one line,
+    //   ID<TAB>CMD<TAB>ARG...      (\\ \t \n \r escaped in each field)
+    // and the reply is the command's output lines, then "\x1e ID RC". A client that
+    // was killed mid-request leaves its reply unread: the next client skips replies
+    // that are not its own ID. Ends at EOF on stdin, or when PARENT_PID (the
+    // runner's Windows pid) has gone - an app the runner started inherits the pipe,
+    // so the EOF alone can come late.
+    static string Unescape(string f) {
+        if (f.IndexOf('\\') < 0) return f;
+        var sb = new StringBuilder(f.Length);
+        for (int k = 0; k < f.Length; k++) {
+            char ch = f[k];
+            if (ch == '\\' && k + 1 < f.Length) {
+                char n = f[++k];
+                sb.Append(n == 't' ? '\t' : n == 'n' ? '\n' : n == 'r' ? '\r' : n);
+            } else sb.Append(ch);
+        }
+        return sb.ToString();
+    }
+    static int Serve(string parent) {
+        int ppid;
+        if (int.TryParse(parent, out ppid) && ppid > 0) {
+            var w = new Thread(() => {
+                try { using (var pp = System.Diagnostics.Process.GetProcessById(ppid)) pp.WaitForExit(); } catch { }
+                Environment.Exit(0);
+            });
+            w.IsBackground = true; w.Start();
+        }
+        var utf8 = new UTF8Encoding(false);
+        var inp = new System.IO.StreamReader(Console.OpenStandardInput(), utf8);
+        var outp = new System.IO.StreamWriter(Console.OpenStandardOutput(), utf8);
+        outp.NewLine = "\n"; outp.AutoFlush = false;
+        // QA_IO_TIMES=FILE: one "CMD<TAB>ms" line a request (where a run's time goes)
+        string times = Environment.GetEnvironmentVariable("QA_IO_TIMES");
+        System.IO.StreamWriter tlog = null;
+        if (!string.IsNullOrEmpty(times)) try { tlog = new System.IO.StreamWriter(times, true, utf8); tlog.AutoFlush = true; } catch { }
+        var clock = new System.Diagnostics.Stopwatch();
+        string line;
+        while ((line = inp.ReadLine()) != null) {
+            line = line.TrimEnd('\r');
+            if (line.Length == 0) continue;
+            var f = line.Split('\t');
+            string id = f[0];
+            var args = new string[f.Length - 1];
+            for (int k = 1; k < f.Length; k++) args[k - 1] = Unescape(f[k]);
+            var sw = new System.IO.StringWriter(); sw.NewLine = "\n";
+            Out = sw;
+            clock.Restart();
+            int rc = args.Length == 0 ? 2 : Run(args);
+            if (tlog != null) tlog.WriteLine((args.Length > 0 ? (args[0] == "seq" && args.Length > 1 ? "seq " + args[1] : args[0]) : "") + "\t" + clock.Elapsed.TotalMilliseconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture));
+            Out = Console.Out;
+            outp.Write(sw.ToString());
+            outp.Write("\x1e" + id + " " + rc + "\n");
+            outp.Flush();
+        }
+        return 0;
+    }
+
+    static int Run(string[] a) {
         string c = a[0];
         try {
             switch (c) {
-                case "scale": Console.WriteLine((GetDpiForSystem() / 96.0).ToString(System.Globalization.CultureInfo.InvariantCulture)); return 0;
+                case "scale": Out.WriteLine((GetDpiForSystem() / 96.0).ToString(System.Globalization.CultureInfo.InvariantCulture)); return 0;
                 case "move": MoveTo(int.Parse(a[1]), int.Parse(a[2])); return 0;
                 case "moverel": { POINT p; GetCursorPos(out p); MoveTo(p.X + int.Parse(a[1]), p.Y + int.Parse(a[2])); return 0; }
                 case "down": Button(int.Parse(a[1]), true); return 0;
                 case "up": Button(int.Parse(a[1]), false); return 0;
-                case "click": Button(int.Parse(a[1]), true); Ms(120); Button(int.Parse(a[1]), false); return 0;  // held across a frame: with a slow frame (a 120 ms probe loop) one drain took a 30 ms press + release together and the click was lost
+                case "click": Button(int.Parse(a[1]), true); Hold(2, 120); Button(int.Parse(a[1]), false); return 0;  // held across a frame: with a slow frame (a 120 ms probe loop) one drain took a 30 ms press + release together and the click was lost
                 case "keydown": return KeyUpDown(a[1], true);
                 case "keyup": return KeyUpDown(a[1], false);
                 case "key": return KeyCombo(a[1]);
                 case "type": TypeText(a[1]); return 0;
                 case "scroll": Scroll(a[1] == "up", a.Length > 2 ? int.Parse(a[2]) : 1); return 0;
-                case "capture": Capture(a[1]); return 0;
-                case "find": { uint pid = 0; if (a[1].Length > 0) pid = uint.Parse(a[1]); IntPtr h = Find(pid, a.Length > 2 ? a[2] : ""); if (h == IntPtr.Zero) return 1; Console.WriteLine(h.ToInt64()); return 0; }
-                case "title": { IntPtr h = new IntPtr(long.Parse(a[1])); if (!IsWindow(h)) return 1; Console.WriteLine(Title(h)); return 0; }
-                case "pid": { IntPtr h = new IntPtr(long.Parse(a[1])); if (!IsWindow(h)) return 1; uint p; GetWindowThreadProcessId(h, out p); Console.WriteLine(p); return 0; }
+                case "capture": if (a.Length >= 6) Capture(a[1], int.Parse(a[2]), int.Parse(a[3]), int.Parse(a[4]), int.Parse(a[5])); else Capture(a[1], 0, 0, 0, 0); return 0;
+                case "sync": return SyncRead(a[1]);
+                case "pxdiff": return PxDiff(a[1], a[2], a.Length > 3 && a[3].Length > 0 ? double.Parse(a[3].TrimEnd('%'), System.Globalization.CultureInfo.InvariantCulture) : 0);
+                case "syncfile": SyncPath = a.Length > 1 && a[1].Length > 0 ? a[1] : null; return 0;   // (serve: for the holds)
+                case "winclient": {   // find + client in one call
+                    uint pid = 0; if (a[1].Length > 0) uint.TryParse(a[1], out pid);
+                    string t = a.Length > 2 ? a[2] : "";
+                    IntPtr h = pid != 0 ? Find(pid, t) : IntPtr.Zero;
+                    if (h == IntPtr.Zero) h = Find(0, t);
+                    if (h == IntPtr.Zero) return 1;
+                    Out.WriteLine(ClientRect(h)); return 0;
+                }
+                case "find": { uint pid = 0; if (a[1].Length > 0) pid = uint.Parse(a[1]); IntPtr h = Find(pid, a.Length > 2 ? a[2] : ""); if (h == IntPtr.Zero) return 1; Out.WriteLine(h.ToInt64()); return 0; }
+                case "title": { IntPtr h = new IntPtr(long.Parse(a[1])); if (!IsWindow(h)) return 1; Out.WriteLine(Title(h)); return 0; }
+                case "pid": { IntPtr h = new IntPtr(long.Parse(a[1])); if (!IsWindow(h)) return 1; uint p; GetWindowThreadProcessId(h, out p); Out.WriteLine(p); return 0; }
                 case "bounds": {
                     IntPtr h = new IntPtr(long.Parse(a[1])); RECT r;
-                    if (!IsWindow(h)) { Console.WriteLine("0 0 0 0"); return 1; }
+                    if (!IsWindow(h)) { Out.WriteLine("0 0 0 0"); return 1; }
                     if (DwmGetWindowAttribute(h, 9, out r, Marshal.SizeOf(typeof(RECT))) != 0) GetWindowRect(h, out r);  // 9 = extended frame bounds (no shadow)
-                    Console.WriteLine(r.L + " " + r.T + " " + (r.R - r.L) + " " + (r.B - r.T)); return 0;
+                    Out.WriteLine(r.L + " " + r.T + " " + (r.R - r.L) + " " + (r.B - r.T)); return 0;
                 }
                 case "client": {
-                    IntPtr h = new IntPtr(long.Parse(a[1])); RECT r; POINT o = new POINT();
-                    if (!IsWindow(h)) { Console.WriteLine("0 0 0 0"); return 1; }
-                    GetClientRect(h, out r); ClientToScreen(h, ref o);
-                    Console.WriteLine(o.X + " " + o.Y + " " + (r.R - r.L) + " " + (r.B - r.T)); return 0;
+                    IntPtr h = new IntPtr(long.Parse(a[1]));
+                    if (!IsWindow(h)) { Out.WriteLine("0 0 0 0"); return 1; }
+                    Out.WriteLine(ClientRect(h)); return 0;
                 }
                 case "dialogs": return Dialogs(a.Length > 1 && a[1].Length > 0 ? uint.Parse(a[1]) : 0);
                 case "close": return Close(new IntPtr(long.Parse(a[1])));
+                case "front": { IntPtr h = new IntPtr(long.Parse(a[1])); return IsWindow(h) && GetForegroundWindow() == h ? 0 : 1; }
                 case "activate": { IntPtr h = new IntPtr(long.Parse(a[1])); if (!IsWindow(h)) return 1; Activate(h); return 0; }
                 case "seq": return Seq(a, 1);
             }

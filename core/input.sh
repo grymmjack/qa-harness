@@ -21,8 +21,8 @@ _qa_press_gap() { # SCREEN_X SCREEN_Y BUTTON
     [[ "$b" == "$3" ]] || return 0
     dx=$(( $1 - x )); dy=$(( $2 - y )); (( dx < 0 )) && dx=$(( -dx )); (( dy < 0 )) && dy=$(( -dy ))
     (( dx <= 6 && dy <= 6 )) || return 0
-    now=$(_qa_now_us); left=$(( $(_qa_us "$QA_DBLCLICK_GAP") - (now - t) ))
-    (( left > 0 )) && sleep "$(printf '0.%06d' "$left")"
+    now=${EPOCHREALTIME//[.,]/}; _qa_us_v "$QA_DBLCLICK_GAP"; left=$(( _QUS - (now - t) ))
+    if (( left > 0 )); then local d; printf -v d '0.%06d' "$left"; sleep "$d"; fi
     return 0
 }
 # _qa_hold FRAMES SECS - keep an input state (a key / button down, a pointer resting)
@@ -33,7 +33,7 @@ _qa_press_gap() { # SCREEN_X SCREEN_Y BUTTON
 _qa_hold() {
     if [[ "${DRIVER_FRAME_HOLDS:-0}" == 1 ]]; then qa_frames "$1" "$2" || true; else sleep "$2"; fi
 }
-_qa_press_note() { [[ -n "${EPOCHREALTIME:-}" ]] && _QA_LAST_PRESS="$(_qa_now_us) $1 $2 $3"; return 0; }
+_qa_press_note() { [[ -n "${EPOCHREALTIME:-}" ]] && _QA_LAST_PRESS="${EPOCHREALTIME//[.,]/} $1 $2 $3"; return 0; }
 
 # click X Y [button=1] — logical coords.
 # Implemented as a 1px drag (down → move 1px → up) because SDL2 reliably processes
@@ -245,7 +245,27 @@ _qa_us() {   # seconds ("0.35", "2") -> microseconds
     echo $(( 10#${i:-0} * 1000000 + 10#$f ))
 }
 _qa_sync_read() { od -An -tu4 -N16 "$QA_SYNC_FILE" 2>/dev/null; }
+# _qa_sleep_raw SECS - the driver's own sleep when it has one (Windows: a builtin
+# read on a FIFO - Git Bash starts a process for `sleep`), else sleep(1)
+_qa_sleep_raw() { if declare -F driver_sleep >/dev/null; then driver_sleep "$@"; else command sleep "$@"; fi; }
+# _qa_sync_get - the record into _QS without a subshell: a driver that can read it
+# itself (driver_sync_read_v - Windows: the qa-io server) saves an `od` per poll
+# (~35 ms each under Git Bash, where a $(...) costs as much again).
+_qa_sync_get() {
+    if declare -F driver_sync_read_v >/dev/null; then
+        driver_sync_read_v "$QA_SYNC_FILE" && { _QS=$DRIVER_OUT; return 0; }
+        _QS=""; return 1
+    fi
+    _QS=$(od -An -tu4 -N16 "$QA_SYNC_FILE" 2>/dev/null)
+}
 _qa_now_us() { local t=${EPOCHREALTIME//[.,]/}; echo "$t"; }
+# (hot paths use ${EPOCHREALTIME//[.,]/} and _qa_us_v inline: no subshell)
+_qa_us_v() {   # like _qa_us, into _QUS
+    local s=$1 i f=""
+    i=${s%%.*}; [[ "$s" == *.* ]] && f=${s#*.}
+    f="${f}000000"; f=${f:0:6}
+    _QUS=$(( 10#${i:-0} * 1000000 + 10#$f ))
+}
 # _qa_input_mark - just before a key / button / wheel the app counts as input: note
 # its input-frame count. The next qa_settle is not done until that count has moved
 # (the app has SEEN the input): under load the X server handed DRAW a Ctrl+N late,
@@ -255,7 +275,7 @@ _qa_now_us() { local t=${EPOCHREALTIME//[.,]/}; echo "$t"; }
 _QA_INPUT_MARK=""
 _qa_input_mark() {
     if [[ "${QA_SYNC:-1}" == 0 || "${QA_SYNC_OFF:-0}" == 1 || -z "${QA_SYNC_FILE:-}" || ! -s "$QA_SYNC_FILE" ]]; then return 0; fi
-    local f i; read -r f i _ <<< "$(_qa_sync_read)"
+    local f i; _qa_sync_get; read -r f i _ <<< "$_QS"
     [[ -z "${_QA_INPUT_MARK:-}" && -n "$i" ]] && _QA_INPUT_MARK="$f $i"   # (several before a settle: the first counts)
     return 0
 }
@@ -269,14 +289,14 @@ qa_settle() {
     fi
     local f0 f i s t0 capus now mf need
     read -r mf need <<< "${_QA_INPUT_MARK:-}"
-    t0=$(_qa_now_us); capus=$(_qa_us "$cap")
-    read -r f0 _ <<< "$(_qa_sync_read)"
+    t0=${EPOCHREALTIME//[.,]/}; _qa_us_v "$cap"; capus=$_QUS
+    _qa_sync_get; read -r f0 _ <<< "$_QS"
     [[ -z "$f0" ]] && { _QA_INPUT_MARK=""; sleep "$cap"; return 1; }
     [[ -n "$need" ]] && (( f0 < mf )) && need=""   # a new app instance since the mark (its counts restart)
     while :; do
-        command sleep 0.02
-        read -r f i s _ <<< "$(_qa_sync_read)"
-        now=$(_qa_now_us)
+        _qa_sleep_raw 0.02
+        _qa_sync_get; read -r f i s _ <<< "$_QS"
+        now=${EPOCHREALTIME//[.,]/}
         # settled, and (after an input) the app has counted it
         if [[ -n "$f" ]] && (( f - f0 >= 4 && s >= 3 )) && [[ -z "$need" || "${i:-0}" -gt "$need" ]]; then
             (( capus > now - t0 )) && QA_SYNC_SAVED_US=$(( QA_SYNC_SAVED_US + capus - (now - t0) ))
@@ -298,13 +318,13 @@ qa_frames() {
         sleep "$cap"; return 1
     fi
     local f0 f t0 capus now
-    t0=$(_qa_now_us); capus=$(_qa_us "$cap")
-    read -r f0 _ <<< "$(_qa_sync_read)"
+    t0=${EPOCHREALTIME//[.,]/}; _qa_us_v "$cap"; capus=$_QUS
+    _qa_sync_get; read -r f0 _ <<< "$_QS"
     [[ -z "$f0" ]] && { sleep "$cap"; return 1; }
     while :; do
-        command sleep 0.01
-        read -r f _ <<< "$(_qa_sync_read)"
-        now=$(_qa_now_us)
+        _qa_sleep_raw 0.01
+        _qa_sync_get; read -r f _ <<< "$_QS"
+        now=${EPOCHREALTIME//[.,]/}
         if [[ -n "$f" ]] && (( f - f0 >= n )); then
             (( capus > now - t0 )) && QA_SYNC_SAVED_US=$(( QA_SYNC_SAVED_US + capus - (now - t0) ))
             return 0
@@ -320,11 +340,11 @@ qa_frames() {
 QA_SYNC_CLOCK_RE='pause|tooltip|hover|delay|repeat|blink|double|play|anim|autosave|timer|music|sound|hold|fade|splash|compile|code|job|run|tick|second|idle|flash|cycl|march|thumb|preview|watch|poll|heartbeat|instance|clip|record|take|loop|async|background|browse|scan|font|thread|shell|launch|start|quit|exit|crash'
 wait_for() {
     local secs=$1 msg=${2:-"settling..."} lc
-    lc=$(printf '%s' "$msg" | tr '[:upper:]' '[:lower:]')
+    if (( BASH_VERSINFO[0] >= 4 )); then lc=${msg,,}; else lc=$(printf '%s' "$msg" | tr '[:upper:]' '[:lower:]'); fi
     if [[ "${QA_SYNC_FILE:-}" && ! "$lc" =~ $QA_SYNC_CLOCK_RE ]]; then
-        local t0; t0=$(_qa_now_us)
+        local t0=${EPOCHREALTIME//[.,]/}
         if qa_settle "$secs"; then
-            info "Waited $(( ($(_qa_now_us) - t0) / 1000 ))ms of ${secs}s — $msg (settled)"
+            info "Waited $(( (${EPOCHREALTIME//[.,]/} - t0) / 1000 ))ms of ${secs}s — $msg (settled)"
             return 0
         fi
         info "Waited ${secs}s — $msg"

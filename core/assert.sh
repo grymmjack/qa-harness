@@ -45,12 +45,23 @@ _qa_scale() {
 # Capture the app's client area and save to $1. Full-display grab (driver) then
 # crop to the adapter's window rect. Ported from draw-qa.sh _capture_client_area
 # — the spectacle/scrot backend choice now lives in driver_capture_full.
+# _qa_win_bounds - the adapter's window rect into _QWB ("X Y W H"); without a
+# subshell when the adapter offers adapter_window_bounds_v (sets ADAPTER_OUT).
+_qa_win_bounds() {
+    if declare -F adapter_window_bounds_v >/dev/null; then adapter_window_bounds_v; _QWB=$ADAPTER_OUT
+    else _QWB=$(adapter_window_bounds); fi
+}
 _capture_client_area() {
     local outfile=$1
-    local tmp; tmp="$(mktemp --suffix=.png 2>/dev/null || echo "/tmp/qa-cap-$$-${RANDOM}.png")"
     local wx wy ww wh
-    read -r wx wy ww wh < <(adapter_window_bounds)
+    _qa_win_bounds; read -r wx wy ww wh <<< "$_QWB"
     dbg "capture: crop=${ww}x${wh}+${wx}+${wy}"
+    # straight from the screen when the driver can grab a rectangle: no full-screen
+    # PNG to encode and crop (Windows 4K: ~0.8 s a capture)
+    if declare -F driver_capture_rect >/dev/null && driver_capture_rect "$outfile" "$wx" "$wy" "$ww" "$wh"; then
+        return 0
+    fi
+    local tmp; tmp="$(mktemp --suffix=.png 2>/dev/null || echo "/tmp/qa-cap-$$-${RANDOM}.png")"
     if ! driver_capture_full "$tmp"; then
         rm -f "$tmp"
         return 1
@@ -101,7 +112,7 @@ snap_region() {
     # the region alone when the driver can (and no -where dump wants the window)
     if [[ ${DUMP_SNAPS:-0} -ne 1 ]] && declare -F driver_capture_rect >/dev/null; then
         local wx wy ww wh
-        read -r wx wy ww wh < <(adapter_window_bounds)
+        _qa_win_bounds; read -r wx wy ww wh <<< "$_QWB"
         if driver_capture_rect "$SNAP_RESULT" $(( wx + rx )) $(( wy + ry )) "$rw" "$rh"; then
             SNAP_RECT["$SNAP_RESULT"]="$rx $ry $rw $rh"
             [[ -n "$CURRENT_REGION" ]] && SNAP_REGION["$SNAP_RESULT"]="$CURRENT_REGION"
@@ -252,6 +263,8 @@ _calibrate_ae() {
 qa_px_diff() {
     local a=$1 b=$2 fz=${3:-0} sa sb n
     fz=${fz%\%}
+    # the driver's own (Windows: the qa-io server - 3 magick runs cost ~370 ms there)
+    if declare -F driver_px_diff_v >/dev/null && driver_px_diff_v "$a" "$b" "$fz"; then echo "$DRIVER_OUT"; return; fi
     sa=$(magick identify -format '%wx%h' "$a" 2>/dev/null) || sa=""
     sb=$(magick identify -format '%wx%h' "$b" 2>/dev/null) || sb=""
     if [[ -z "$sa" || "$sa" != "$sb" ]]; then echo 99999; return; fi
