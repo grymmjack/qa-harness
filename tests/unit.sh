@@ -55,7 +55,7 @@ SLEPT=(); qa_settle 0.5
 [[ "${SLEPT[*]}" == "0.5" ]] && ok "qa_settle sleeps its cap" || bad "qa_settle slept '${SLEPT[*]}'"
 
 echo "qa_settle waits until the app has counted the input (a fake app writes the record)"
-if [[ -z "${EPOCHREALTIME:-}" ]] || ! command -v python3 >/dev/null; then echo "  (no EPOCHREALTIME / python3: skipped)"; else
+if [[ -z "${EPOCHREALTIME:-}" ]] || ! python3 -c "" 2>/dev/null; then echo "  (no EPOCHREALTIME / python3: skipped)"; else
     T=$(mktemp -d); QA_SYNC_FILE="$T/sync"; BUMP="$T/bump"
     # frames every 20 ms, always settled; its input count is 5 until $BUMP appears
     python3 - "$QA_SYNC_FILE" "$BUMP" <<'PY' &

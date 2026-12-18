@@ -297,12 +297,14 @@ _suffix_eta_v() {   # -> _QA_SUF
 # Test-file header lookups without a process each (on Windows every sed / grep is
 # ~70-100 ms, and a test made a dozen): the file is read once per test.
 _QA_TL_FILE=""
+printf -v _QA_CR '\r'
 _qa_test_lines() {
     [[ "$_QA_TL_FILE" == "$1" ]] && return 0
     _QA_TL=(); [[ -r "$1" ]] && mapfile -t _QA_TL < "$1"
     # a checkout with CRLF endings: Git Bash's grep / sed dropped the CR, mapfile keeps
-    # it - the last QA-OPTIONS value of every test then ended in one ("SMALL\r")
-    _QA_TL=("${_QA_TL[@]%$'\r'}")
+    # it - the last QA-OPTIONS value of every test then ended in one ("SMALL\r"). In a variable: in Git Bash a
+    # $'\r' inside "${x%...}" is empty, and nothing is stripped
+    _QA_TL=("${_QA_TL[@]%"$_QA_CR"}")
     _QA_TL_FILE=$1
 }
 # _qa_header FILE ERE [FROM [TO [i]]] - is a line FROM..TO (1-based; default the
