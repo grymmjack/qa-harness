@@ -291,7 +291,8 @@ static class QaIo {
     // saves encoding a whole 4K PNG and an ImageMagick crop (~0.8 s a snap)
     static void Capture(string file, int x, int y, int w, int h) {
         if (w <= 0 || h <= 0) { x = 0; y = 0; w = GetSystemMetrics(0); h = GetSystemMetrics(1); }
-        using (var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb))
+        // 24 bit: an alpha channel counts in ImageMagick's %[fx:mean] (layer-thumbnails read 63% for 25%)
+        using (var bmp = new Bitmap(w, h, PixelFormat.Format24bppRgb))
         using (var g = Graphics.FromImage(bmp)) {
             g.CopyFromScreen(x, y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
             bmp.Save(file, ImageFormat.Png);
