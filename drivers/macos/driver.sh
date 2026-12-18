@@ -84,7 +84,10 @@ driver_capture_rect() {
     (( s > 0 && $2 % s == 0 && $3 % s == 0 && $4 % s == 0 && $5 % s == 0 )) || return 1
     rm -f "$out"
     screencapture -x -R "$(( $2 / s )),$(( $3 / s )),$(( $4 / s )),$(( $5 / s ))" -t png "$out" 2>/dev/null
-    [[ -s "$out" ]]
+    [[ -s "$out" ]] || return 1
+    # screencapture writes RGBA: an alpha channel counts in ImageMagick's %[fx:mean]
+    # (a black stroke read 63 = 255 / 4; the full capture's crop drops it)
+    magick "$out" -alpha off -strip -define png:compression-level=1 "$out" 2>/dev/null
 }
 
 # ── windows ──────────────────────────────────────────────────────────────────
