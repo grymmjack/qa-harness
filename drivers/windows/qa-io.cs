@@ -161,7 +161,7 @@ static class QaIo {
         // the same keys by their names with Num Lock off
         {"KP_Insert",new[]{0x60,0,0}},{"KP_End",new[]{0x61,0,0}},{"KP_Down",new[]{0x62,0,0}},{"KP_Next",new[]{0x63,0,0}},
         {"KP_Left",new[]{0x64,0,0}},{"KP_Begin",new[]{0x65,0,0}},{"KP_Right",new[]{0x66,0,0}},{"KP_Home",new[]{0x67,0,0}},
-        {"KP_Up",new[]{0x68,0,0}},{"KP_Prior",new[]{0x69,0,0}},{"KP_Delete",new[]{0x6E,0,0}},{"Num_Lock",new[]{0x90,0,1}},
+        {"KP_Up",new[]{0x68,0,0}},{"KP_Prior",new[]{0x69,0,0}},{"KP_Delete",new[]{0x6E,0,0}},{"Num_Lock",new[]{0x90,0,0}},
     };
     static readonly Dictionary<string, int[]> Mods = new Dictionary<string, int[]>(StringComparer.OrdinalIgnoreCase) {
         {"ctrl",new[]{0xA2,0}},{"control",new[]{0xA2,0}},{"Control_L",new[]{0xA2,0}},
@@ -212,7 +212,13 @@ static class QaIo {
     }
     static int NumLock(bool on) {
         bool was = (GetKeyState(0x90) & 1) != 0;
-        if (was != on) { SendVk(0x90, true, true); Ms(30); SendVk(0x90, true, false); Ms(50); }
+        // by virtual key: as a scan code it is 0x45 WITHOUT the extended flag (E0 45 is no
+        // key, and nothing was switched - thinkpad 2026-12-18)
+        if (was != on) foreach (bool down in new[] { true, false }) {
+            var i = new INPUT { type = INPUT_KEYBOARD };
+            i.u.ki.wVk = 0x90; i.u.ki.wScan = 0x45; i.u.ki.dwFlags = EXTENDED | (down ? 0 : KEYUP);
+            Send(i); Ms(40);
+        }
         Out.WriteLine(was ? "on" : "off");
         return 0;
     }
