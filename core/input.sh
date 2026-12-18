@@ -223,6 +223,18 @@ key() {
     _qa_hold 1 0.1   # the app took the release
 }
 
+# num_lock on|off — Num Lock where the driver can set it (Windows: a keypad digit is
+# a character only while it is on). What it was goes in QA_NUM_LOCK ("" = not set
+# here), so `num_lock on; ...; num_lock "$QA_NUM_LOCK"` leaves it as it found it.
+num_lock() {
+    local DRIVER_OUT="" want=$1
+    QA_NUM_LOCK=""
+    [[ "$want" == on || "$want" == off ]] && declare -F driver_num_lock_v >/dev/null || return 0
+    _qa_pre_input
+    _qa_input_mark
+    driver_num_lock_v "$want" && QA_NUM_LOCK=$DRIVER_OUT
+}
+
 # Move the cursor to an inert corner so the app's crosshair overlay doesn't appear
 # in canvas snap regions. Logical (50,60) is an inert spot for DRAW.
 park_mouse() {

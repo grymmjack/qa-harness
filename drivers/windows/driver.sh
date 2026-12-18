@@ -127,9 +127,10 @@ driver_input_button_move() {
 }
 driver_input_key()      { _io_sync_note; _io key "$1"; }
 # Text that IS an absolute path (/tmp/x.png into a file dialog) goes as the Windows
-# path - the app wants that (Git Bash used to rewrite it); any other text as is.
+# path - the app wants that (Git Bash used to rewrite it); any other text as is
+# ("/5" is text: a path has a second slash).
 driver_input_type()     {
-    if [[ "$1" == /* ]]; then _winpath_v "$1"; _io type "$_WP"; else _io type "$1"; fi
+    if [[ "$1" == /?*/* ]]; then _winpath_v "$1"; _io type "$_WP"; else _io type "$1"; fi
 }
 driver_input_scroll()   { _io scroll "$1" "${2:-1}"; }
 driver_input_key_hold() {
@@ -139,6 +140,9 @@ driver_input_key_hold() {
     esac
 }
 driver_input_release_mods() { _io seq keyup shift keyup ctrl keyup alt >/dev/null 2>&1; return 0; }   # (runner, before each test)
+# Num Lock on / off, what it was in DRIVER_OUT. Its own process: GetKeyState in the
+# long-lived server does not follow the keyboard (it reads no window messages).
+driver_num_lock_v() { _io_direct numlock "$1" && DRIVER_OUT=$_IO_OUT; }
 driver_input_move_rel() { _io moverel "$1" "$2"; }
 driver_input_seq()      { _io_sync_note; _io seq "$@"; }
 

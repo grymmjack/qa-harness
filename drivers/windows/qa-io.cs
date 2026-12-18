@@ -7,6 +7,8 @@
 //
 //   qa-io move X Y | moverel DX DY | down B | up B | click B     (B: 1 left, 2 middle, 3 right, 8 back, 9 forward)
 //   qa-io keydown K | keyup K | key COMBO | type TEXT | scroll up|down [N]
+//   qa-io numlock on|off  set Num Lock; prints what it was (a keypad key only gives a
+//                         character while it is on - its scan code arrives either way)
 //   qa-io dialogs [PID]   visible message / error boxes (class #32770, a WerFault crash
 //                         window, a console / Terminal window titled cmd.exe), not PID's:
 //                         "hwnd<TAB>pid<TAB>exe<TAB>class<TAB>title"
@@ -45,6 +47,7 @@ static class QaIo {
     [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
     [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
     [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint type);
+    [DllImport("user32.dll")] static extern short GetKeyState(int vk);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr p);
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
@@ -155,6 +158,10 @@ static class QaIo {
         {"KP_8",new[]{0x68,0,0}},{"KP_9",new[]{0x69,0,0}},{"KP_Multiply",new[]{0x6A,0,0}},{"KP_Add",new[]{0x6B,0,0}},
         {"KP_Subtract",new[]{0x6D,0,0}},{"KP_Decimal",new[]{0x6E,0,0}},{"KP_Divide",new[]{0x6F,0,1}},
         {"KP_Enter",new[]{0x0D,0,1}},
+        // the same keys by their names with Num Lock off
+        {"KP_Insert",new[]{0x60,0,0}},{"KP_End",new[]{0x61,0,0}},{"KP_Down",new[]{0x62,0,0}},{"KP_Next",new[]{0x63,0,0}},
+        {"KP_Left",new[]{0x64,0,0}},{"KP_Begin",new[]{0x65,0,0}},{"KP_Right",new[]{0x66,0,0}},{"KP_Home",new[]{0x67,0,0}},
+        {"KP_Up",new[]{0x68,0,0}},{"KP_Prior",new[]{0x69,0,0}},{"KP_Delete",new[]{0x6E,0,0}},{"Num_Lock",new[]{0x90,0,1}},
     };
     static readonly Dictionary<string, int[]> Mods = new Dictionary<string, int[]>(StringComparer.OrdinalIgnoreCase) {
         {"ctrl",new[]{0xA2,0}},{"control",new[]{0xA2,0}},{"Control_L",new[]{0xA2,0}},
@@ -202,6 +209,12 @@ static class QaIo {
         for (int k = parts.Length - 2; k >= 0; k--) KeyUpDown(parts[k], false);
         Ms(50);
         return res;
+    }
+    static int NumLock(bool on) {
+        bool was = (GetKeyState(0x90) & 1) != 0;
+        if (was != on) { SendVk(0x90, true, true); Ms(30); SendVk(0x90, true, false); Ms(50); }
+        Out.WriteLine(was ? "on" : "off");
+        return 0;
     }
     static void TypeText(string s) {
         foreach (char c in s) {
@@ -446,6 +459,7 @@ static class QaIo {
                 case "keydown": return KeyUpDown(a[1], true);
                 case "keyup": return KeyUpDown(a[1], false);
                 case "key": return KeyCombo(a[1]);
+                case "numlock": return NumLock(a[1] == "on");
                 case "type": TypeText(a[1]); return 0;
                 case "scroll": Scroll(a[1] == "up", a.Length > 2 ? int.Parse(a[2]) : 1); return 0;
                 case "capture": if (a.Length >= 6) Capture(a[1], int.Parse(a[2]), int.Parse(a[3]), int.Parse(a[4]), int.Parse(a[5])); else Capture(a[1], 0, 0, 0, 0); return 0;
