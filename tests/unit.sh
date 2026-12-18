@@ -93,5 +93,17 @@ for k in lf crlf; do
 done
 rm -rf "$T"
 
+echo "qa_px_diff (ImageMagick's count, as Linux / macOS use it)"
+if ! command -v magick >/dev/null; then echo "  (no magick: skipped)"; else
+    eval "$(sed -n '/^qa_px_diff() {/,/^}/p' "$H/core/assert.sh")"
+    T=$(mktemp -d)
+    magick -size 1300x900 xc:black "$T/a.png"; magick -size 1300x900 xc:white "$T/b.png"; magick -size 100x90 xc:white "$T/c.png"
+    n=$(unset -f driver_px_diff_v; qa_px_diff "$T/a.png" "$T/b.png" 2)
+    [[ "$n" == 1170000 ]] && ok "over a million pixels counted ($n)" || bad "1300x900 all different: '$n' (wanted 1170000)"
+    n=$(unset -f driver_px_diff_v; qa_px_diff "$T/a.png" "$T/c.png" 2)
+    [[ "$n" == 99999 ]] && ok "different sizes: 99999" || bad "different sizes: '$n'"
+    rm -rf "$T"
+fi
+
 echo "$P passed, $F failed"
 (( F == 0 ))

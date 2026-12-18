@@ -183,6 +183,10 @@ with_mods() {
     sleep 0.06
     dbg "with_mods [$combo] $*"
     "$@"; rc=$?
+    # the gesture on a frame of its own while the keys are still down: an app that
+    # polls slowly read a wheel notch and the release together (a plain wheel - DRAW's
+    # brush-palette on DAW, 2026-12-17)
+    _qa_hold 2 0.1
     for (( i=${#_mods[@]}-1; i>=0; i-- )); do driver_input_key_hold up "${_mods[$i]}"; done
     sleep 0.05
     return $rc

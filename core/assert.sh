@@ -282,7 +282,7 @@ qa_px_diff() {
     sb=$(magick identify -format '%wx%h' "$b" 2>/dev/null) || sb=""
     if [[ -z "$sa" || "$sa" != "$sb" ]]; then echo 99999; return; fi
     n=$(magick "$a" "$b" -alpha off -compose difference -composite -separate \
-        -evaluate-sequence max -threshold "${fz}%" -format '%[fx:round(mean*w*h)]' info: 2>/dev/null) || n=""
+        -evaluate-sequence max -threshold "${fz}%" -precision 15 -format '%[fx:round(mean*w*h)]' info: 2>/dev/null) || n=""   # (precision: 1142200 printed as 1.1422e+06)
     [[ "$n" =~ ^[0-9]+$ ]] && echo "$n" || echo 99999
 }
 
