@@ -82,5 +82,16 @@ PY
     kill "$FAKE" 2>/dev/null; wait "$FAKE" 2>/dev/null; rm -rf "$T"; QA_SYNC_FILE=""
 fi
 
+echo "test-file headers (_qa_header)"
+eval "$(sed -n '/^_QA_TL_FILE=""/,/^}/p; /^_qa_header() {/,/^}/p' "$H/core/runner.sh")"
+T=$(mktemp -d)
+printf '#!/bin/bash\r\n# QA-OPTIONS: A=1 DOCK_DUMP=QA/.dump.txt\r\n' > "$T/crlf.sh"
+printf '#!/bin/bash\n# QA-OPTIONS: A=1 DOCK_DUMP=QA/.dump.txt\n' > "$T/lf.sh"
+for k in lf crlf; do
+    v=""; _qa_header "$T/$k.sh" '^# QA-OPTIONS: (.*)' && v=${BASH_REMATCH[1]}
+    [[ "$v" == "A=1 DOCK_DUMP=QA/.dump.txt" ]] && ok "$k endings: the last option is read clean" || bad "$k endings: read $(printf %q "$v")"
+done
+rm -rf "$T"
+
 echo "$P passed, $F failed"
 (( F == 0 ))

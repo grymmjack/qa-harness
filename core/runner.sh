@@ -300,6 +300,9 @@ _QA_TL_FILE=""
 _qa_test_lines() {
     [[ "$_QA_TL_FILE" == "$1" ]] && return 0
     _QA_TL=(); [[ -r "$1" ]] && mapfile -t _QA_TL < "$1"
+    # a checkout with CRLF endings: Git Bash's grep / sed dropped the CR, mapfile keeps
+    # it - the last QA-OPTIONS value of every test then ended in one ("SMALL\r")
+    _QA_TL=("${_QA_TL[@]%$'\r'}")
     _QA_TL_FILE=$1
 }
 # _qa_header FILE ERE [FROM [TO [i]]] - is a line FROM..TO (1-based; default the

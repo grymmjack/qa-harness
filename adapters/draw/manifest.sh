@@ -595,7 +595,7 @@ adapter_pre_launch() {
         fi
         DRAW_TEST_OPTIONS+=" --option $kv"
     done
-    [[ -n "$DRAW_TEST_OPTIONS" ]] && info "Per-test DRAW options:${DRAW_TEST_OPTIONS}"
+    [[ -n "$DRAW_TEST_OPTIONS" ]] && info "Per-test DRAW options:${DRAW_TEST_OPTIONS//\\/\\\\}"   # (info is echo -e: C:\vfy would print a tab)
 }
 
 # window lookups into DRIVER_OUT - without a subshell where the driver can (each
