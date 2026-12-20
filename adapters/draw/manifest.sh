@@ -141,11 +141,26 @@ OVERRIDES
     # [macOS] since QB64-PE #786 a window is sized in points: each image pixel is
     # backing x backing physical pixels, so DISPLAY_SCALE 1 on Retina gives the
     # same 2 physical px per viewport px as everywhere else
-    (( QA_BACKING > 1 && 2 % QA_BACKING == 0 )) && echo "DISPLAY_SCALE=$(( 2 / QA_BACKING ))"
+    local ds=2
+    (( QA_BACKING > 1 && 2 % QA_BACKING == 0 )) && ds=$(( 2 / QA_BACKING ))
     # QA_PIN_DISPLAY_SCALE=N: run DRAW at that DISPLAY_SCALE (the viewport stays
     # 958x514, the window is N x that) - QA_PIN_DISPLAY_SCALE=1 on Linux gives DRAW
     # the scales a Retina Mac run has, to reproduce its failures here
-    [[ "${QA_PIN_DISPLAY_SCALE:-}" =~ ^[1-4]$ ]] && echo "DISPLAY_SCALE=$QA_PIN_DISPLAY_SCALE"
+    [[ "${QA_PIN_DISPLAY_SCALE:-}" =~ ^[1-4]$ ]] && ds=$QA_PIN_DISPLAY_SCALE
+    (( ds == 2 )) && return 0
+    echo "DISPLAY_SCALE=$ds"
+    # The TOOLBAR_SCALE=2 pin sizes the toolbox (viewport px) AND the Preview, message /
+    # input boxes, pickers, Color Mixer and Browser (window px): at DISPLAY_SCALE 1 those
+    # came out twice as big as everything around them (seen on the Mac, 2026-12-20). The
+    # ratios pin the toolbox family alone; the rest then follow DISPLAY_SCALE.
+    if (( ds == 1 )); then
+        echo "TOOLBAR_SCALE=0"
+        echo "SCALE_RATIO_TOOLBAR=2"
+        echo "SCALE_RATIO_ORGANIZER=2"
+        echo "SCALE_RATIO_DRAWER=2"
+        echo "SCALE_RATIO_FLYOUT=2"
+        echo "SCALE_RATIO_TOOLTIP=2"
+    fi
     return 0
 }
 
@@ -184,7 +199,7 @@ _qa_user_overrides() {
         echo "TOOLBAR_SCALE=${BASH_REMATCH[3]}"
         return 0
     fi
-    _qa_cfg_overrides | grep -E '^(UI_SCALE|DISPLAY_SCALE|TOOLBAR_SCALE|SCREEN_WIDTH|SCREEN_HEIGHT|SOUNDS_ENABLED|MUSIC_ENABLED|WORKSPACE_SAVE_PROMPT|FPS_IDLE|NEW_IMAGE_ON_STARTUP|SPLASH_ENABLED)='
+    _qa_cfg_overrides | grep -E '^(UI_SCALE|DISPLAY_SCALE|TOOLBAR_SCALE|SCALE_RATIO_(TOOLBAR|ORGANIZER|DRAWER|FLYOUT|TOOLTIP)|SCREEN_WIDTH|SCREEN_HEIGHT|SOUNDS_ENABLED|MUSIC_ENABLED|WORKSPACE_SAVE_PROMPT|FPS_IDLE|NEW_IMAGE_ON_STARTUP|SPLASH_ENABLED)='
 }
 
 # Build DRAW.qa.cfg from DRAW.cfg.default with the overrides above applied.
