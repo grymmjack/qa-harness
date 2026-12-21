@@ -271,11 +271,14 @@ QA_DRAW_DS=$(_num_or "$(_cfg DISPLAY_SCALE)" 1)                     # DRAW's own
 # DISPLAY_SCALE 1 (the window is sized in points, see _qa_cfg_overrides): there such
 # a test is skipped with the reason instead of failing (~40 tests failed every Mac
 # run on this, 2026-12-16). The runner asks through adapter_skip_reason.
+# QA_DS_RUN_ALL=1 runs them anyway - with QA_PIN_DISPLAY_SCALE=1 on Linux, to find the
+# tags that are no longer needed.
 adapter_skip_reason_v() {   # -> ADAPTER_OUT
     local want=""
     ADAPTER_OUT=""
     _qa_header "$1" '^#[[:space:]]*QA-DISPLAY-SCALE:[[:space:]]*([0-9]+)' 2 40 && want=${BASH_REMATCH[1]}
     [[ -z "$want" || "$want" == "$QA_DRAW_DS" ]] && return 0
+    [[ "${QA_DS_RUN_ALL:-}" == 1 ]] && return 0 # (run it anyway: is the tag still needed? - DRAW 2026-12-21)
     local why="QA_PIN_DISPLAY_SCALE"
     (( QA_BACKING > 1 )) && why="Retina: the window is sized in points - until QB64-PE #789, native pixel density"
     ADAPTER_OUT="QA-DISPLAY-SCALE: written for DRAW at DISPLAY_SCALE $want - this run pins $QA_DRAW_DS ($why)"

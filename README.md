@@ -169,7 +169,8 @@ pins DISPLAY_SCALE 1 (the window is sized in points), where a panel's 1x Scale
 is its Auto and the floating panels come out twice as big, so such a test is
 skipped there. `QA_PIN_DISPLAY_SCALE=1` runs DRAW at DISPLAY_SCALE 1 on Linux
 (the viewport is the same, the window 1x) - that reproduces a Mac run's scales
-without the Mac.
+without the Mac; add `QA_DS_RUN_ALL=1` to run the tagged tests anyway, to find the
+tags that are no longer needed.
 
 ### `# QA-LAUNCH: self` - a test that starts the app itself
 
