@@ -313,7 +313,14 @@ driver_run_offscreen() {
     export QA_OFFSCREEN_WM="$wm" QA_OFFSCREEN_WM_RC="$rc"
     # Start the WM inside the just-created Xvfb, then exec the real command in the
     # same X server. $DISPLAY is set by xvfb-run before this inner shell runs.
-    env -u WAYLAND_DISPLAY xvfb-run -a --server-args="-screen 0 ${res}x24" \
+    # Not WAYLAND_DISPLAY alone: with XDG_SESSION_TYPE=wayland left set a Qt helper the
+    # app starts (kdialog for QB64-PE's _INPUTBOX$ / _MESSAGEBOX) still picks Wayland,
+    # finds the default wayland-0 socket and opens ON THE USER'S DESKTOP - a DRAW file
+    # dialog "New Folder" box did, mid-run (2026-12-21). Force X11 (Xvfb's DISPLAY) for
+    # Qt and GTK, and keep D-Bus (portals, notifications) out of reach.
+    env -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE -u DBUS_SESSION_BUS_ADDRESS \
+        QT_QPA_PLATFORM=xcb GDK_BACKEND=x11 \
+        xvfb-run -a --server-args="-screen 0 ${res}x24" \
         bash -c '
             if [ "${QA_OFFSCREEN_WM}" != none ] && command -v "${QA_OFFSCREEN_WM}" >/dev/null 2>&1; then
                 if [ -f "${QA_OFFSCREEN_WM_RC}" ]; then
