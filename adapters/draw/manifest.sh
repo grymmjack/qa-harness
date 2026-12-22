@@ -95,6 +95,9 @@ QA_CFG="$DRAW_ROOT/QA/DRAW.qa.cfg"
 # LAYER_PROPS_PANEL=FALSE: DRAW 2026-12-14+ shows a LAYER PROPERTIES dock panel under the
 # Layers panel while a code layer is current; the code-layer tests keep their layout - its
 # own test turns it on (code-layer-inputs.sh: --option LAYER_PROPS_PANEL=TRUE)
+# DRAW_STRING_PANEL=FALSE: DRAW 2026-12-21+ shows a DRAW STRING dock panel in a row under
+# the canvas while a DRAW string layer is current; the DRAW string tests keep their layout -
+# its own test turns it on (draw-string-panel.sh)
 # SPLASH_ENABLED=0: the splash fades in, holds and fades out (0.4 + 1.0 + 0.4 s) on
 # every launch - ~2 s x ~1000 launches a suite; no test reads it (Rick 2026-12-14).
 # A test that wants it: "# QA-OPTIONS: SPLASH_ENABLED=1"
@@ -132,6 +135,7 @@ SCALE_RATIO_NEW_IMAGE=1
 TEXTMODE_PANEL=FALSE
 WORKSPACE_TEXTMODE_ON_OPEN=0
 LAYER_PROPS_PANEL=FALSE
+DRAW_STRING_PANEL=FALSE
 SPLASH_ENABLED=0
 OVERRIDES
     # [Windows] the OS enforces DRAW's window minimum on every resize (Xvfb has
