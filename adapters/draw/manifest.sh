@@ -315,7 +315,9 @@ PALETTE_H=30
 PAL_NAME_X_OFFSET=80   # from the right edge
 PAL_NAME_Y=$(( VIEWPORT_H - STATUS_H - 6 ))  # ≈497, inside the strip's 491..502 band
 TOOLBAR_W=$(( 47 * TOOLBAR_SCALE + 2 ))   # TB_COLS*TB_BTN_W*TB + gaps + 2
-TOOLBAR_H=$(( 83 * TOOLBAR_SCALE ))        # TB_ROWS*TB_BTN_H*TB + gaps
+# the toolbox's default rows, as this checkout has them (7 up to DRAW 2.x, 8 with the vector tools)
+TB_ROWS_NOW=$(sed -nE 's/^CONST TB_ROWS *= *([0-9]+).*/\1/p' "$DRAW_ROOT/GUI/TOOLBAR.BI" 2>/dev/null | head -1)
+TOOLBAR_H=$(( (${TB_ROWS_NOW:-7} * 12 - 1) * TOOLBAR_SCALE ))   # TB_ROWS*TB_BTN_H*TB + gaps
 ORGANIZER_H=$(( 32 * TOOLBAR_SCALE ))      # 3 rows × 10 × TB + 2 gaps × TB
 
 # Convenience aliases used by tests
