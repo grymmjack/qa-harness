@@ -36,6 +36,16 @@
       <action name="Focus"/>
     </keybind>
   </keyboard>
+  <mouse>
+    <!-- With no binding here openbox loads its own, and those take Alt+left /
+         middle / right (move, lower, resize the window): an app never got a
+         press made with Alt held (found 2026-12-23). Only click-to-focus. -->
+    <context name="Client">
+      <mousebind button="Left" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
+      <mousebind button="Middle" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
+      <mousebind button="Right" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
+    </context>
+  </mouse>
   <applications>
     <!-- Every window: undecorated, never auto-maximized, honor its own size. -->
     <application class="*">
