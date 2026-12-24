@@ -53,7 +53,10 @@ driver_input_button() { # down|up|click  1|2|3
 }
 driver_input_button_move() { # down|up btn [x y [x2 y2]] - press WITH motion (a real drag start)
     case "$1" in
-        down) "$QA_IO" seq down "$2" move "$3" "$4" ${5:+move "$5" "$6"} ;;
+        # (with a point to come back to: the motion first, then the press at that point - a
+        # press needs no motion here, and one after it was the point a drag started from)
+        down) if [[ -n "${5:-}" ]]; then "$QA_IO" seq move "$3" "$4" sleep 30 move "$5" "$6" sleep 30 down "$2"
+              else "$QA_IO" seq down "$2" move "$3" "$4"; fi ;;
         up)   "$QA_IO" up "$2" ;;
     esac
 }
