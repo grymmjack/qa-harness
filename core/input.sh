@@ -40,6 +40,26 @@ _qa_press_gap() { # SCREEN_X SCREEN_Y BUTTON
 _qa_hold() {
     if [[ "${DRIVER_FRAME_HOLDS:-0}" == 1 ]]; then qa_frames "$1" "$2" || true; else sleep "$2"; fi
 }
+# The app has run two frames since _qa_frame_mark (so one that began after the input): a
+# gesture's fixed sleeps are enough on an idle machine, but a frame longer than them (a busy
+# box, a big document) took the press and the move after it together - the drag then started
+# at its END point. Nothing to do without frame sync; 1 s at most (a modal loop counts no frames).
+_QA_FRAME_MARK=""
+_qa_frame_mark() {
+    _QA_FRAME_MARK=""
+    [[ "${QA_SYNC:-1}" == 0 || "${QA_SYNC_OFF:-0}" == 1 || -z "${EPOCHREALTIME:-}" || -z "${QA_SYNC_FILE:-}" || ! -s "$QA_SYNC_FILE" ]] && return 0
+    _qa_sync_get; read -r _QA_FRAME_MARK _ <<< "$_QS"; return 0
+}
+_qa_frame_saw() {
+    [[ -n "$_QA_FRAME_MARK" ]] || return 0
+    local f i
+    for (( i = 0; i < 50; i++ )); do
+        _qa_sync_get; read -r f _ <<< "$_QS"
+        [[ -n "$f" ]] && (( f - _QA_FRAME_MARK >= 2 || f < _QA_FRAME_MARK )) && return 0
+        sleep 0.02
+    done
+    return 0
+}
 _qa_press_note() { [[ -n "${EPOCHREALTIME:-}" ]] && _QA_LAST_PRESS="${EPOCHREALTIME//[.,]/} $1 $2 $3"; return 0; }
 
 # click X Y [button=1] — logical coords.
@@ -107,14 +127,18 @@ drag() {
     sleep 0.1
     # Atomic press+motion so DRAW registers a real drag-start (see driver note).
     _qa_input_mark
-    driver_input_button_move down "$btn" $(( ax1 + 1 )) "$ay1"
+    _qa_frame_mark
+    driver_input_button_move down "$btn" $(( ax1 + 1 )) "$ay1" "$ax1" "$ay1"   # (and back: see mouse_down)
     _qa_press_note "$ax1" "$ay1" "$btn"
     # the press must be seen on its own frame before the pointer moves on: an
     # idle app polls slowly (DRAW: 15 fps, ~66ms) and a press + jump read in one
     # frame starts the stroke at the END point (a dot, not a line)
     sleep 0.15
+    _qa_frame_saw
+    _qa_frame_mark
     driver_input_move "$ax2" "$ay2"
     sleep 0.15
+    _qa_frame_saw
     driver_input_button up "$btn"
     sleep 0.1
 }
@@ -135,7 +159,9 @@ hover() {
 # mouse_down X Y [button=1] / mouse_up [button=1] — split press / release for
 # multi-step gestures the atomic click()/drag() can't express: hold a button, do
 # something (move, tap a key), then release. The press carries a 1px motion so
-# SDL2 registers a real button-with-motion event (same reason drag() does).
+# SDL2 registers a real button-with-motion event (same reason drag() does), and goes
+# back: where a screen pixel is a whole logical one (DRAW at DISPLAY_SCALE 1, a Retina
+# Mac) every drag started 1 px off - missed a 1 px edge, moved 5 for 6 (2026-12-24).
 mouse_down() {
     local x=$1 y=$2 btn=${3:-1} ax ay
     _qa_pre_input
@@ -145,9 +171,11 @@ mouse_down() {
     driver_input_move "$ax" "$ay"
     sleep 0.06
     _qa_input_mark
-    driver_input_button_move down "$btn" $(( ax + 1 )) "$ay"
+    _qa_frame_mark
+    driver_input_button_move down "$btn" $(( ax + 1 )) "$ay" "$ax" "$ay"
     _qa_press_note "$ax" "$ay" "$btn"
     sleep 0.15   # its own frame before any motion (see drag)
+    _qa_frame_saw
 }
 mouse_up() {
     local btn=${1:-1}

@@ -121,7 +121,7 @@ driver_input_button() {
 }
 driver_input_button_move() {
     case "$1" in
-        down) _io seq down "$2" move "$3" "$4" ;;
+        down) _io seq down "$2" move "$3" "$4" ${5:+move "$5" "$6"} ;;
         up)   _io up "$2" ;;
     esac
 }

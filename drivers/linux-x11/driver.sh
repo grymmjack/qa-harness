@@ -37,9 +37,9 @@ driver_input_button() { # down|up|click  1|2|3
 # splitting the press and the move into two calls can read as a click without
 # motion (e.g. auto-add-layer paint then gets REFUSED). Mirrors draw-qa.sh's
 # `xdotool mousedown "$btn" mousemove …`. Used by the core drag verb.
-driver_input_button_move() { # down|up  btn  [x y]
+driver_input_button_move() { # down|up  btn  [x y [x2 y2]]
     case "$1" in
-        down)  xdotool mousedown "$2" mousemove "$3" "$4" ;;
+        down)  xdotool mousedown "$2" mousemove "$3" "$4" ${5:+mousemove "$5" "$6"} ;;
         up)    xdotool mouseup   "$2" ;;
     esac
 }

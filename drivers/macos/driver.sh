@@ -51,9 +51,9 @@ driver_input_button() { # down|up|click  1|2|3
         click) "$QA_IO" click "$2" ;;
     esac
 }
-driver_input_button_move() { # down|up btn [x y] - press WITH motion (a real drag start)
+driver_input_button_move() { # down|up btn [x y [x2 y2]] - press WITH motion (a real drag start)
     case "$1" in
-        down) "$QA_IO" seq down "$2" move "$3" "$4" ;;
+        down) "$QA_IO" seq down "$2" move "$3" "$4" ${5:+move "$5" "$6"} ;;
         up)   "$QA_IO" up "$2" ;;
     esac
 }
